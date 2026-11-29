@@ -1,7 +1,11 @@
 // Run `anna-app dev` first, then start Chrome with CDP enabled on port 9332.
 // This smoke suite uses the harness's in-memory storage, never account data.
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
 const CDP_URL = process.env.ROBUSTNOTES_CDP_URL || "http://127.0.0.1:9332";
 const HARNESS_URL = process.env.ROBUSTNOTES_HARNESS_URL || "http://localhost:5180/";
+const FIXTURES = resolve(dirname(fileURLToPath(import.meta.url)), "fixtures");
 
 const targets = await fetch(`${CDP_URL}/json`).then((response) => response.json());
 const target = targets.find((entry) => entry.type === "page" && entry.url === HARNESS_URL);
@@ -60,6 +64,21 @@ async function test(name, expression) {
   }
 }
 async function act(expression) { return app(`${expression};return true`); }
+async function setAppFile(selector, path) {
+  await cdp("DOM.enable");
+  const evaluated = await cdp("Runtime.evaluate", {
+    expression: `document.querySelector("iframe")?.contentDocument?.querySelector(${JSON.stringify(selector)})`,
+    returnByValue: false,
+  });
+  const objectId = evaluated.result.objectId;
+  if (!objectId) throw new Error(`App file input ${selector} was not found.`);
+  const described = await cdp("DOM.describeNode", { objectId });
+  await cdp("DOM.setFileInputFiles", { files: [path], backendNodeId: described.node.backendNodeId });
+  await cdp("Runtime.callFunctionOn", {
+    objectId,
+    functionDeclaration: "function(){this.dispatchEvent(new Event('change',{bubbles:true}))}",
+  });
+}
 
 for (const [name, expression] of [
   ["brand title", 'd.title==="RobustNotes"'],
@@ -113,6 +132,22 @@ await act('d.querySelector("[data-tool=shape]").click()');
 await test("shape menu offers ellipse", 'return [...d.querySelector("#subtool").options].some((option)=>option.value==="ellipse")');
 await act('d.querySelector("[data-tool=lasso]").click()');
 await test("lasso menu offers rectangle", 'return [...d.querySelector("#subtool").options].some((option)=>option.value==="rectangle")');
+await setAppFile("#image-input", resolve(FIXTURES, "thumbnail-smoke.png"));
+await delay(500);
+await test("image import adds a canvas object", 'return d.querySelector("#page-canvas").getContext("2d").getImageData(410,610,1,1).data[0]>150');
+await test("thumbnail image appears at page scale", 'return d.querySelector(".page-thumb.active canvas").getContext("2d").getImageData(41,61,1,1).data[0]>150');
+await test("image import refreshes the left page thumbnail", 'return (()=>{const c=d.querySelector(".page-thumb.active canvas"),p=c.getContext("2d").getImageData(0,0,c.width,c.height).data;let red=0;for(let i=0;i<p.length;i+=4)if(p[i]>150&&p[i+1]<130&&p[i+2]<130)red++;return red>8})()');
+await act('d.querySelector("#undo").click()');
+await test("undo removes test image from thumbnail", 'return (()=>{const c=d.querySelector(".page-thumb.active canvas"),p=c.getContext("2d").getImageData(0,0,c.width,c.height).data;let red=0;for(let i=0;i<p.length;i+=4)if(p[i]>150&&p[i+1]<130&&p[i+2]<130)red++;return red<8})()');
+await setAppFile("#image-input", resolve(FIXTURES, "thumbnail-smoke.png"));
+await delay(500);
+await test("image remains visible in page rail before reload", 'return (()=>{const c=d.querySelector(".page-thumb.active canvas"),p=c.getContext("2d").getImageData(0,0,c.width,c.height).data;let red=0;for(let i=0;i<p.length;i+=4)if(p[i]>150&&p[i+1]<130&&p[i+2]<130)red++;return red>8})()');
+await setAppFile("#pdf-input", resolve(FIXTURES, "preview-smoke.pdf"));
+await delay(1200);
+await test("PDF import adds a page", 'return d.querySelectorAll(".page-thumb").length===4');
+await test("PDF extracted text is searchable beyond the sidebar preview", 'const search=d.querySelector("#search");search.value="ROBUSTNOTES PDF PREVIEW CHECK";search.dispatchEvent(new Event("input",{bubbles:true}));const found=d.querySelectorAll(".note-item").length===1;search.value="";search.dispatchEvent(new Event("input",{bubbles:true}));return found');
+await test("PDF page background renders nonblank content", 'return (()=>{const c=d.querySelector("#page-canvas"),p=c.getContext("2d").getImageData(0,0,c.width,c.height).data;let dark=0;for(let i=0;i<p.length;i+=16)if(p[i]<100&&p[i+1]<100&&p[i+2]<100)dark++;return dark>40})()');
+await test("PDF page thumbnail shows rendered document", 'return (()=>{const c=d.querySelector(".page-thumb.active canvas"),p=c.getContext("2d").getImageData(0,0,c.width,c.height).data;let dark=0;for(let i=0;i<p.length;i+=8)if(p[i]<100&&p[i+1]<100&&p[i+2]<100)dark++;return dark>3})()');
 await act('d.querySelector("[data-tool=pen]").click();d.querySelectorAll(".swatches button")[1].click()');
 await test("preset ink selection updates", 'return !!d.querySelector(".swatches button.selected")');
 await act('const color=d.querySelector("#custom-color");color.value="#bb22aa";color.dispatchEvent(new Event("input",{bubbles:true}))');
@@ -196,6 +231,15 @@ for (const [name, passed] of [
   ["active whiteboard navigation was saved", stored.activeType === "whiteboard"],
   ["active whiteboard pages were saved", stored.activePageCount === 2 && typeof stored.activePageId === "string"],
 ]) results.push({ name: `storage: ${name}`, passed, actual: stored });
+
+await act('const note=[...d.querySelectorAll(".note-item")].find((button)=>button.textContent.includes("My notebook"));note?.click()');
+await test("notebook and page rail stay synchronized when returning from whiteboard", 'return d.querySelector("#document-crumb").textContent==="My notebook"&&d.querySelectorAll(".page-thumb").length===4');
+await act('const pdf=[...d.querySelectorAll(".page-thumb")].find((button)=>button.textContent.includes("PDF · preview-smoke.pdf · 1"));pdf?.click()');
+await delay(1400);
+await test("PDF page renders after navigating away and back", 'return (()=>{const c=d.querySelector("#page-canvas"),p=c.getContext("2d").getImageData(0,0,c.width,c.height).data;let dark=0;for(let i=0;i<p.length;i+=16)if(p[i]<100&&p[i+1]<100&&p[i+2]<100)dark++;return dark>40})()');
+await act('const first=d.querySelector(".page-thumb");first?.click()');
+await delay(500);
+await test("saved image remains visible after page navigation", 'return (()=>{const c=d.querySelector(".page-thumb.active canvas"),p=c.getContext("2d").getImageData(0,0,c.width,c.height).data;let red=0;for(let i=0;i<p.length;i+=4)if(p[i]>150&&p[i+1]<130&&p[i+2]<130)red++;return red>8})()');
 
 const runtimeErrors = exceptions.filter((message) => message && !message.includes("ResizeObserver loop"));
 const failed = results.filter((result) => !result.passed);

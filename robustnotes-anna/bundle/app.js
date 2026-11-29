@@ -1,6 +1,14 @@
+// PDF.js 6 uses Promise.try. Provide the small spec-compatible fallback before
+// loading it so older embedded Chromium builds can still initialize the viewer.
+if (!Promise.try) Promise.try = (callback, ...args) => Promise.resolve().then(() => callback(...args));
+const pdfjsLib = await import("./vendor/pdfjs/pdf.min.mjs");
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = new URL("./vendor/pdfjs/pdf.worker.min.mjs", import.meta.url).href;
+
 const STORAGE_KEY = "robustnotes:studio:v2";
 const MAX_STORAGE_BYTES = 200_000;
 const MAX_ITEMS = 50;
+const MAX_PDF_PAGES = 50;
 const PAGE = { notebook: { width: 900, height: 1273 }, whiteboard: { width: 1280, height: 900 } };
 const $ = (id) => document.getElementById(id);
 const els = Object.fromEntries(["app", "document-list", "search", "new-document", "export-workspace", "dashboard", "document-view", "canvas-toolbar", "text-toolbar", "page-rail", "page-list", "canvas-viewport", "page-canvas", "canvas-overlays", "text-editor-wrap", "text-editor", "document-crumb", "save-state", "storage-label", "rename-document", "favorite-document", "open-ai", "more-actions", "add-page", "duplicate-page", "clear-page", "undo", "redo", "export-page", "print-notebook", "study-cards", "analyze-text", "canvas-zoom", "zoom-number", "zoom-slider", "zoom-out", "zoom-in", "zoom-fit", "canvas-page-count", "canvas-status", "subtool", "ink-size", "size-label", "custom-color", "image-input", "pdf-input", "open-pdf", "ocr", "text-color", "text-size", "ai-panel", "ai-context", "ai-messages", "ai-input", "send-ai", "close-ai", "voice-input", "toast", "empty-state", "import-workspace"].map((id) => [id.replace(/-([a-z])/g, (_, c) => c.toUpperCase()), $(id)]));
@@ -30,6 +38,11 @@ let previewMode = false;
 let startupReady = false;
 let localEditsDuringStartup = false;
 const pdfPreviewUrls = new Map();
+const pdfByteCache = new Map();
+const pdfDocumentCache = new Map();
+const pdfRenderCache = new Map();
+const pdfThumbnailCache = new Map();
+const pdfRenderRequests = new Set();
 let musicUrl = null;
 let musicQueue = [];
 let musicIndex = 0;
@@ -39,7 +52,7 @@ let selectedItemIds = new Set();
 let editingTextId = null;
 const imageCache = new Map();
 
-const ctx = els.pageCanvas.getContext("2d", { alpha: false, desynchronized: true });
+const ctx = els.pageCanvas.getContext("2d", { alpha: true, desynchronized: true });
 
 function toast(message) {
   els.toast.textContent = message;
@@ -113,9 +126,14 @@ function docSnippet(doc) {
   return doc.pages?.map((page) => page.sourceText || page.items?.map((item) => item.text || "").join(" ")).join(" ").trim().slice(0, 86) || (doc.type === "whiteboard" ? "Open canvas" : `${doc.pages?.length ?? 0} pages`);
 }
 
+function docSearchText(doc) {
+  if (doc.type === "text") return doc.body || "";
+  return (doc.pages || []).map((page) => [page.sourceText, ...(page.items || []).map((item) => item.text || "")].filter(Boolean).join(" ")).join(" ");
+}
+
 function renderDocList() {
   const term = els.search.value.trim().toLocaleLowerCase();
-  const docs = [...workspace.docs].filter((doc) => (filter === "all" || doc.type === filter) && (!term || `${doc.title} ${doc.body} ${doc.folder} ${(doc.tags || []).join(" ")} ${docSnippet(doc)}`.toLocaleLowerCase().includes(term)));
+  const docs = [...workspace.docs].filter((doc) => (filter === "all" || doc.type === filter) && (!term || `${doc.title} ${doc.body} ${doc.folder} ${(doc.tags || []).join(" ")} ${docSearchText(doc)}`.toLocaleLowerCase().includes(term)));
   docs.sort((a, b) => Number(b.favorite) - Number(a.favorite) || b.updatedAt.localeCompare(a.updatedAt));
   els.documentList.replaceChildren();
   for (const doc of docs) {
@@ -170,6 +188,8 @@ function render() {
     setZoom(zoom);
     drawPage();
     drawOverlays();
+    const page = activePage();
+    if (page?.pdfName) void renderPdfPage(doc, page);
   }
 }
 
@@ -366,7 +386,7 @@ function restoreItems(serialized, destination) {
   page.items = JSON.parse(serialized);
   selectedItemIds = new Set();
   updateUndoButtons();
-  drawPage(); drawOverlays(); queueSave();
+  drawPage(); drawOverlays(); renderPages(); queueSave();
 }
 
 function updateUndoButtons() { els.undo.disabled = !undoStack.length; els.redo.disabled = !redoStack.length; }
@@ -401,6 +421,30 @@ function drawPaper() {
   const doc = activeDoc();
   const page = activePage();
   const { width, height } = pageSize();
+  if (page?.pdfName) {
+    const rendered = pdfRenderCache.get(page.id);
+    if (rendered) ctx.drawImage(rendered, 0, 0, width, height);
+    else if (page.pdfError) {
+      ctx.fillStyle = "#fffefa"; ctx.fillRect(0, 0, width, height);
+      ctx.fillStyle = "#a34141"; ctx.font = "16px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText("PDF preview could not be rendered", width / 2, height / 2 - 12);
+      ctx.fillStyle = "#74879a"; ctx.font = "13px system-ui";
+      ctx.fillText("Re-import this PDF to try again", width / 2, height / 2 + 14);
+      ctx.textAlign = "start"; ctx.textBaseline = "alphabetic";
+    }
+    else {
+      ctx.fillStyle = "#fffefa";
+      ctx.fillRect(0, 0, width, height);
+      ctx.fillStyle = "#74879a";
+      ctx.font = "18px system-ui";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("Rendering PDF page…", width / 2, height / 2);
+      ctx.textAlign = "start";
+      ctx.textBaseline = "alphabetic";
+    }
+    return;
+  }
   ctx.fillStyle = "#fffefa";
   ctx.fillRect(0, 0, width, height);
   if (doc?.type === "whiteboard" || page?.template === "blank") return;
@@ -434,10 +478,24 @@ function drawPaper() {
   ctx.restore();
 }
 
+function getCachedImage(item) {
+  let image = imageCache.get(item.id);
+  if (!image) {
+    image = new Image();
+    imageCache.set(item.id, image);
+    image.onload = () => {
+      if (activePage()?.items.includes(item)) drawPage();
+      renderPages();
+    };
+    image.onerror = () => toast(`Could not display image${item.sourceName ? ` “${item.sourceName}”` : ""}.`);
+    image.src = item.data;
+  }
+  return image;
+}
+
 function drawItem(item) {
   if (item.type === "image") {
-    let image = imageCache.get(item.id);
-    if (!image) { image = new Image(); imageCache.set(item.id, image); image.onload = () => { if (activePage()?.items.includes(item)) drawPage(); }; image.src = item.data; }
+    const image = getCachedImage(item);
     if (image.complete && image.naturalWidth) ctx.drawImage(image, item.x, item.y, item.w, item.h);
     return;
   }
@@ -533,12 +591,29 @@ function renderPages() {
 function drawThumbnail(canvas, page) {
   const target = canvas.getContext("2d"); const full = pageSize(); const sx = canvas.width / full.width; const sy = canvas.height / full.height;
   target.fillStyle = "#fffefa"; target.fillRect(0, 0, canvas.width, canvas.height);
+  const pdfPreview = pdfThumbnailCache.get(page.id) || pdfRenderCache.get(page.id);
+  if (pdfPreview) target.drawImage(pdfPreview, 0, 0, canvas.width, canvas.height);
+  else if (page.pdfError) {
+    target.fillStyle = "#fdeeee"; target.fillRect(5, 5, canvas.width - 10, canvas.height - 10);
+    target.fillStyle = "#a34141"; target.font = "bold 9px system-ui"; target.textAlign = "center";
+    target.fillText("PDF preview error", canvas.width / 2, canvas.height / 2); target.textAlign = "start";
+  }
+  else if (page.pdfName) {
+    target.fillStyle = "#eaf0f4"; target.fillRect(5, 5, canvas.width - 10, canvas.height - 10);
+    target.fillStyle = "#536a7e"; target.font = "bold 9px system-ui"; target.textAlign = "center";
+    target.fillText(`PDF · ${page.pdfPageNumber || 1}`, canvas.width / 2, canvas.height / 2);
+    target.textAlign = "start";
+  }
   target.strokeStyle = "#d7e2e8"; target.lineWidth = .5;
-  if (page.template === "dot-grid") { target.fillStyle = "#d6e0e7"; for (let x = 4; x < canvas.width; x += 5) for (let y = 4; y < canvas.height; y += 5) { target.beginPath(); target.arc(x, y, .3, 0, Math.PI * 2); target.fill(); } }
-  if (["ruled", "cornell", "meeting"].includes(page.template)) for (let y = 8; y < canvas.height; y += 6) { target.beginPath(); target.moveTo(0, y); target.lineTo(canvas.width, y); target.stroke(); }
+  if (!page.pdfName && page.template === "dot-grid") { target.fillStyle = "#d6e0e7"; for (let x = 4; x < canvas.width; x += 5) for (let y = 4; y < canvas.height; y += 5) { target.beginPath(); target.arc(x, y, .3, 0, Math.PI * 2); target.fill(); } }
+  if (!page.pdfName && ["ruled", "cornell", "meeting"].includes(page.template)) for (let y = 8; y < canvas.height; y += 6) { target.beginPath(); target.moveTo(0, y); target.lineTo(canvas.width, y); target.stroke(); }
   for (const item of page.items || []) {
     target.save(); target.strokeStyle = item.color || "#173044"; target.fillStyle = item.color || "#173044"; target.lineWidth = Math.max(.5, (item.size || 2) * sx); target.lineCap = "round";
-    if (item.type === "stroke") { target.beginPath(); item.points?.forEach((point, index) => index ? target.lineTo(point.x * sx, point.y * sy) : target.moveTo(point.x * sx, point.y * sy)); target.stroke(); }
+    if (item.type === "image") {
+      const image = getCachedImage(item);
+      if (image.complete && image.naturalWidth) target.drawImage(image, item.x * sx, item.y * sy, item.w * sx, item.h * sy);
+    }
+    else if (item.type === "stroke") { target.beginPath(); item.points?.forEach((point, index) => index ? target.lineTo(point.x * sx, point.y * sy) : target.moveTo(point.x * sx, point.y * sy)); target.stroke(); }
     else if (item.type === "line") { target.beginPath(); target.moveTo(item.x1 * sx, item.y1 * sy); target.lineTo(item.x2 * sx, item.y2 * sy); target.stroke(); }
     else if (item.type === "shape") target.strokeRect(Math.min(item.x1, item.x2) * sx, Math.min(item.y1, item.y2) * sy, Math.abs(item.x2 - item.x1) * sx, Math.abs(item.y2 - item.y1) * sy);
     else if (item.type === "text") { target.font = `${Math.max(4, (item.size || 14) * sx)}px cursive`; target.fillText(item.text.slice(0, 25), item.x * sx, item.y * sy + 5); }
@@ -619,7 +694,7 @@ function endPointer(event) {
   else if (selectedTool === "lasso" && !pointer.existing) selectLasso(pointer.points);
   else if (selectedTool === "lasso" && pointer.existing) { queueSave(); }
   else if (pointer.tool === "freehand" || pointer.tool === "eraser") queueSave();
-  pointer = null; drawPage(); drawOverlays();
+  pointer = null; drawPage(); drawOverlays(); renderPages();
 }
 
 function moveItem(item, before, point, resizing = false) {
@@ -667,7 +742,7 @@ function itemBounds(item) {
 function addCanvasText(point) {
   makePageSnapshot();
   const page = activePage(); const item = { type: "text", id: createId(), x: point.x, y: point.y, w: 260, h: 58, text: "Type here", color: els.textColor.value, size: Number(els.textSize.value) };
-  page.items.push(item); drawPage(); drawOverlays(); queueSave();
+  page.items.push(item); drawPage(); drawOverlays(); renderPages(); queueSave();
   const node = [...els.canvasOverlays.querySelectorAll(".canvas-text-item")].find((element) => element.dataset.id === item.id);
   node?.focus();
   if (node) { const range = document.createRange(); range.selectNodeContents(node); const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range); }
@@ -683,7 +758,7 @@ function drawOverlays() {
     if (item.style === "cursive") { node.style.fontFamily = "cursive"; node.style.fontStyle = "italic"; }
     node.addEventListener("input", () => { item.text = node.innerText; item.h = Math.max(42, node.offsetHeight * size.height / els.canvasWrap.clientHeight); queueSave(); });
     node.addEventListener("focus", () => { editingTextId = item.id; node.style.color = item.color; drawPage(); });
-    node.addEventListener("blur", () => { item.text = node.innerText; editingTextId = null; node.style.color = "transparent"; drawPage(); queueSave(); });
+    node.addEventListener("blur", () => { item.text = node.innerText; editingTextId = null; node.style.color = "transparent"; drawPage(); renderPages(); queueSave(); });
     node.addEventListener("pointerdown", (event) => {
       if (selectedTool === "lasso" && event.button === 0) {
         event.preventDefault(); event.stopPropagation(); node.setPointerCapture(event.pointerId); makePageSnapshot();
@@ -726,53 +801,229 @@ async function addImage(file) {
   if (!file || !file.type.startsWith("image/")) { toast("Choose a supported image file."); return; }
   if (file.size > 8_000_000) { toast("Choose an image smaller than 8 MB."); return; }
   if (!activePage()) return;
-  const image = await createImageBitmap(file); const scale = Math.min(1, 800 / Math.max(image.width, image.height));
-  const temp = document.createElement("canvas"); temp.width = Math.max(1, Math.round(image.width * scale)); temp.height = Math.max(1, Math.round(image.height * scale));
-  temp.getContext("2d").drawImage(image, 0, 0, temp.width, temp.height); image.close?.();
-  let data = temp.toDataURL("image/jpeg", .68);
-  while (data.length > 120_000 && temp.width > 180) { temp.width = Math.round(temp.width * .8); temp.height = Math.round(temp.height * .8); temp.getContext("2d").drawImage(image, 0, 0, temp.width, temp.height); data = temp.toDataURL("image/jpeg", .58); }
-  image.close?.();
-  makePageSnapshot(); const scaleToPage = Math.min(1, 520 / temp.width, 420 / temp.height); const width = temp.width * scaleToPage; const height = temp.height * scaleToPage; const size = pageSize();
-  activePage().items.push({ type: "image", id: createId(), data, x: (size.width - width) / 2, y: (size.height - height) / 2, w: width, h: height, sourceName: file.name });
-  drawPage(); queueSave(); toast("Image added · use the lasso to move it; insert at a smaller size if storage is full.");
+  let image;
+  try {
+    image = await createImageBitmap(file);
+    const scale = Math.min(1, 800 / Math.max(image.width, image.height));
+    const temp = document.createElement("canvas");
+    temp.width = Math.max(1, Math.round(image.width * scale)); temp.height = Math.max(1, Math.round(image.height * scale));
+    let quality = .78;
+    let data = "";
+    while (true) {
+      const context = temp.getContext("2d");
+      if (!context) throw new Error("The browser could not prepare the image.");
+      context.clearRect(0, 0, temp.width, temp.height);
+      context.drawImage(image, 0, 0, temp.width, temp.height);
+      data = temp.toDataURL("image/jpeg", quality);
+      if (data.length <= 120_000 || temp.width <= 180) break;
+      if (quality > .52) quality -= .12;
+      else { temp.width = Math.max(180, Math.round(temp.width * .8)); temp.height = Math.max(120, Math.round(temp.height * .8)); quality = .68; }
+    }
+    const scaleToPage = Math.min(1, 520 / temp.width, 420 / temp.height);
+    const width = temp.width * scaleToPage; const height = temp.height * scaleToPage; const size = pageSize();
+    const item = { type: "image", id: createId(), data, x: (size.width - width) / 2, y: (size.height - height) / 2, w: width, h: height, sourceName: file.name };
+    makePageSnapshot(); activePage().items.push(item);
+    drawPage(); drawOverlays(); renderPages(); queueSave();
+    toast("Image added · use the lasso to move or resize it.");
+  } catch (error) {
+    toast(`Could not add image: ${error?.message || "unsupported image"}`);
+  } finally { image?.close?.(); }
+}
+
+function pdfAssetUrl(folder) { return new URL(`./vendor/pdfjs/${folder}/`, import.meta.url).href; }
+
+async function getPdfDocument(doc, page) {
+  const key = page.pdfId || page.pdfPath || `${doc.id}:${doc.pdfAttachment?.id || doc.pdfAttachment?.name || "pdf"}`;
+  if (pdfDocumentCache.has(key)) return pdfDocumentCache.get(key);
+  let bytes = pdfByteCache.get(key);
+  const path = page.pdfPath || doc.pdfAttachment?.path;
+  let remoteError;
+  if (!bytes && path && anna?.files?.download_url) {
+    try {
+      const link = await anna.files.download_url({ path, ttl_seconds: 300 });
+      const url = link?.url ?? link?.get_url;
+      if (!url) throw new Error("Anna did not return a PDF download link.");
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`PDF download failed (${response.status}).`);
+      bytes = new Uint8Array(await response.arrayBuffer());
+      pdfByteCache.set(key, bytes);
+    } catch (error) { remoteError = error; }
+  }
+  if (!bytes) {
+    try {
+      bytes = await readPdfLocally(key);
+      if (bytes) pdfByteCache.set(key, bytes);
+    } catch (error) { if (!remoteError) remoteError = error; }
+  }
+  if (!bytes && remoteError) throw new Error(`Could not reopen this PDF from Anna or this device: ${remoteError.message || "download failed"}`);
+  if (!bytes) throw new Error("The saved PDF file is unavailable. Re-import it to restore the preview.");
+  const task = pdfjsLib.getDocument({
+    data: bytes.slice(),
+    cMapUrl: pdfAssetUrl("cmaps"), cMapPacked: true,
+    standardFontDataUrl: pdfAssetUrl("standard_fonts"),
+    iccUrl: pdfAssetUrl("iccs"), wasmUrl: pdfAssetUrl("wasm"),
+    useSystemFonts: true,
+  });
+  const documentProxy = await task.promise;
+  pdfDocumentCache.set(key, documentProxy);
+  return documentProxy;
+}
+
+function openPdfDatabase() {
+  return new Promise((resolve, reject) => {
+    if (!window.indexedDB) { reject(new Error("Local file storage is unavailable.")); return; }
+    const request = indexedDB.open("robustnotes-pdf-files", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("pdfs");
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error("Could not open local PDF storage."));
+  });
+}
+
+async function storePdfLocally(key, bytes) {
+  const database = await openPdfDatabase();
+  try {
+    await new Promise((resolve, reject) => {
+      const transaction = database.transaction("pdfs", "readwrite");
+      transaction.objectStore("pdfs").put(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), key);
+      transaction.oncomplete = resolve;
+      transaction.onerror = () => reject(transaction.error || new Error("Could not save the PDF on this device."));
+      transaction.onabort = () => reject(transaction.error || new Error("Local PDF save was interrupted."));
+    });
+  } finally { database.close(); }
+}
+
+async function readPdfLocally(key) {
+  const database = await openPdfDatabase();
+  try {
+    return await new Promise((resolve, reject) => {
+      const request = database.transaction("pdfs", "readonly").objectStore("pdfs").get(key);
+      request.onsuccess = () => resolve(request.result ? new Uint8Array(request.result) : null);
+      request.onerror = () => reject(request.error || new Error("Could not read the saved PDF."));
+    });
+  } finally { database.close(); }
+}
+
+async function deletePdfLocally(key) {
+  const database = await openPdfDatabase();
+  try {
+    await new Promise((resolve, reject) => {
+      const transaction = database.transaction("pdfs", "readwrite");
+      transaction.objectStore("pdfs").delete(key);
+      transaction.oncomplete = resolve;
+      transaction.onerror = () => reject(transaction.error || new Error("Could not remove the local PDF copy."));
+      transaction.onabort = () => reject(transaction.error || new Error("Local PDF cleanup was interrupted."));
+    });
+  } finally { database.close(); }
+}
+
+async function renderPdfPage(doc, page) {
+  if (!page?.pdfName || pdfRenderCache.has(page.id) || pdfRenderRequests.has(page.id)) return;
+  pdfRenderRequests.add(page.id);
+  try {
+    const pdf = await getPdfDocument(doc, page);
+    const pageNumber = Math.max(1, Math.min(pdf.numPages, Number(page.pdfPageNumber) || 1));
+    const pdfPage = await pdf.getPage(pageNumber);
+    const { width, height } = PAGE.notebook;
+    const baseViewport = pdfPage.getViewport({ scale: 1 });
+    const scale = Math.min(width / baseViewport.width, height / baseViewport.height);
+    const viewport = pdfPage.getViewport({ scale });
+    const renderedPage = document.createElement("canvas");
+    renderedPage.width = Math.max(1, Math.ceil(viewport.width));
+    renderedPage.height = Math.max(1, Math.ceil(viewport.height));
+    const renderContext = renderedPage.getContext("2d", { alpha: false });
+    if (!renderContext) throw new Error("The browser could not create the PDF canvas.");
+    await pdfPage.render({ canvasContext: renderContext, viewport }).promise;
+    const preview = document.createElement("canvas"); preview.width = width; preview.height = height;
+    const previewContext = preview.getContext("2d", { alpha: false });
+    if (!previewContext) throw new Error("The browser could not create the page preview.");
+    previewContext.fillStyle = "#fffefa"; previewContext.fillRect(0, 0, width, height);
+    previewContext.drawImage(renderedPage, (width - renderedPage.width) / 2, (height - renderedPage.height) / 2);
+    const thumbnail = document.createElement("canvas"); thumbnail.width = 90; thumbnail.height = Math.round(90 * height / width);
+    const thumbnailContext = thumbnail.getContext("2d", { alpha: false });
+    if (thumbnailContext) { thumbnailContext.fillStyle = "#fffefa"; thumbnailContext.fillRect(0, 0, thumbnail.width, thumbnail.height); thumbnailContext.drawImage(preview, 0, 0, thumbnail.width, thumbnail.height); pdfThumbnailCache.set(page.id, thumbnail); }
+    pdfRenderCache.delete(page.id); pdfRenderCache.set(page.id, preview);
+    while (pdfRenderCache.size > 8) pdfRenderCache.delete(pdfRenderCache.keys().next().value);
+    const text = await pdfPage.getTextContent();
+    const extracted = (text.items || []).map((item) => typeof item.str === "string" ? item.str : "").filter(Boolean).join(" ").slice(0, 1_500);
+    if (extracted && page.sourceText !== extracted) { page.sourceText = extracted; queueSave(); renderDocList(); }
+    if (activeDocId === doc.id && activePageId === page.id) drawPage();
+    renderPages();
+  } catch (error) {
+    page.pdfError = error?.message || "PDF rendering failed";
+    if (activeDocId === doc.id && activePageId === page.id) {
+      drawPage();
+      toast(`Could not render PDF page: ${page.pdfError}`);
+    }
+  } finally { pdfRenderRequests.delete(page.id); }
 }
 
 async function importPdf(file) {
   if (!file) return;
-  if (file.size > 15_000_000) { toast("For this Anna version, import a PDF smaller than 15 MB."); return; }
-  const previewUrl = URL.createObjectURL(file);
   const doc = activeDoc(); if (!doc || doc.type !== "notebook") { toast("PDF pages can be added to notebooks."); return; }
-  doc.pdfAttachment = { name: file.name, size: file.size };
-  const page = newPage("notebook", `PDF · ${file.name}`);
-  pdfPreviewUrls.set(page.id, previewUrl);
-  page.pdfName = file.name; page.sourceText = "PDF attached for reference. Open the PDF using the attachment button; this browser edition does not bundle the desktop Qt PDF renderer.";
-  if (anna?.files?.upload_init && anna?.files?.upload_finalize) {
-    try {
-      const path = `robustnotes/attachments/${doc.id}/${createId()}.pdf`;
-      const init = await anna.files.upload_init({ path, content_type: "application/pdf", size: file.size, metadata: { name: file.name, app: "robustnotes" } });
-      const uploadUrl = init?.put_url ?? init?.upload_url ?? init?.url;
-      if (!uploadUrl) throw new Error("Anna did not return a PDF upload URL.");
-      const response = await fetch(uploadUrl, { method: "PUT", headers: init.headers || { "Content-Type": "application/pdf" }, body: file });
-      if (!response.ok) throw new Error(`PDF upload failed (${response.status}).`);
-      const etag = response.headers.get("etag") || init.etag;
-      await anna.files.upload_finalize({ path, etag, size_bytes: file.size, metadata: { name: file.name, app: "robustnotes" } });
-      page.pdfPath = path;
-      page.sourceText = "PDF attached in Anna storage. Use Open PDF to view it. Canvas annotations are saved as page ink; the browser edition does not flatten PDF pages into its canvas yet.";
-    } catch (error) {
-      page.sourceText = `PDF “${file.name}” was attached for this session only. Anna could not save its PDF file: ${error?.message || "upload failed"}.`;
+  if (file.size > 15_000_000) { toast("For this Anna version, import a PDF smaller than 15 MB."); return; }
+  let pdfId;
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    pdfId = createId();
+    pdfByteCache.set(pdfId, bytes);
+    const loading = pdfjsLib.getDocument({ data: bytes.slice(), cMapUrl: pdfAssetUrl("cmaps"), cMapPacked: true, standardFontDataUrl: pdfAssetUrl("standard_fonts"), iccUrl: pdfAssetUrl("iccs"), wasmUrl: pdfAssetUrl("wasm"), useSystemFonts: true });
+    const pdf = await loading.promise;
+    const slots = Math.max(0, MAX_PDF_PAGES - doc.pages.length);
+    const count = Math.min(pdf.numPages, slots);
+    if (!count) throw new Error("This notebook already has the maximum of 50 pages.");
+    pdfDocumentCache.set(pdfId, pdf);
+    const previewUrl = URL.createObjectURL(file);
+    let pdfPath = "";
+    let storageMode = "device";
+    if (anna?.files?.upload_init && anna?.files?.upload_finalize) {
+      try {
+        const path = `robustnotes/attachments/${doc.id}/${pdfId}.pdf`;
+        const init = await anna.files.upload_init({ path, content_type: "application/pdf", size: file.size, metadata: { name: file.name, app: "robustnotes", pages: pdf.numPages } });
+        const uploadUrl = init?.put_url ?? init?.upload_url ?? init?.url;
+        if (!uploadUrl) throw new Error("Anna did not return a PDF upload URL.");
+        const response = await fetch(uploadUrl, { method: "PUT", headers: init.headers || { "Content-Type": "application/pdf" }, body: file });
+        if (!response.ok) throw new Error(`PDF upload failed (${response.status}).`);
+        const etag = response.headers.get("etag") || init.etag;
+        await anna.files.upload_finalize({ path, etag, size_bytes: file.size, metadata: { name: file.name, app: "robustnotes", pages: pdf.numPages } });
+        pdfPath = path; storageMode = "anna";
+      } catch { /* Use a private device copy if Anna Files is unavailable. */ }
     }
-  } else page.sourceText = `PDF “${file.name}” is open for this session only. Anna preview does not persist imported PDF files.`;
-  doc.pages.push(page); activePageId = page.id; doc.activePageId = page.id; workspace.activePageId = page.id; workspace.activeDocId = doc.id; drawPage(); render(); queueSave();
-  toast(page.pdfPath ? "PDF attached to Anna storage. It can be reopened from this notebook." : "PDF preview is attached for this session; it could not be stored in Anna.");
+    if (pdfPath) {
+      try { await storePdfLocally(pdfId, bytes); } catch { /* Anna remains the durable copy. */ }
+    } else await storePdfLocally(pdfId, bytes);
+    const pages = [];
+    for (let number = 1; number <= count; number++) {
+      const page = newPage("notebook", `PDF · ${file.name} · ${number}`);
+      page.pdfId = pdfId; page.pdfName = file.name; page.pdfPageNumber = number; page.pdfTotalPages = pdf.numPages;
+      if (pdfPath) page.pdfPath = pdfPath;
+      const text = await (await pdf.getPage(number)).getTextContent();
+      page.sourceText = (text.items || []).map((item) => typeof item.str === "string" ? item.str : "").filter(Boolean).join(" ").slice(0, 1_500);
+      pdfPreviewUrls.set(page.id, previewUrl);
+      pages.push(page);
+    }
+    doc.pdfAttachment = { id: pdfId, name: file.name, size: file.size, ...(pdfPath ? { path: pdfPath } : {}), storage: storageMode };
+    doc.pages.push(...pages);
+    activePageId = pages[0].id; doc.activePageId = activePageId; workspace.activePageId = activePageId; workspace.activeDocId = doc.id;
+    render(); queueSave();
+    const partial = pdf.numPages > count ? ` Showing the first ${count} pages; the notebook page limit is ${MAX_PDF_PAGES}.` : "";
+    toast(`Imported ${count} PDF page${count === 1 ? "" : "s"} and saved the original to ${storageMode === "anna" ? "your Anna account" : "this device"}.${partial}`);
+  } catch (error) {
+    if (pdfId) { pdfByteCache.delete(pdfId); pdfDocumentCache.delete(pdfId); }
+    toast(`Could not import PDF: ${error?.message || "unsupported or damaged PDF"}`);
+  }
 }
 
 async function openCurrentPdf() {
-  const current = activePage(); let url = current ? pdfPreviewUrls.get(current.id) : null;
+  const current = activePage(); const doc = activeDoc(); let url = current ? pdfPreviewUrls.get(current.id) : null;
   if (anna && current?.pdfPath) {
     try { const result = await anna.files.download_url({ path: current.pdfPath }); url = result?.url ?? result?.get_url ?? url; }
     catch (error) { toast(`Could not reopen PDF: ${error?.message || "download link failed"}`); }
   }
-  if (url) window.open(url, "_blank", "noopener,noreferrer"); else toast("This PDF must be selected again to preview it.");
+  if (!url && doc && current?.pdfName) {
+    try { await getPdfDocument(doc, current); const result = doc.pdfAttachment?.path ? await anna.files.download_url({ path: doc.pdfAttachment.path }) : null; url = result?.url ?? result?.get_url ?? null; }
+    catch (error) { toast(`Could not reopen PDF: ${error?.message || "download link failed"}`); }
+  }
+  if (url) window.open(url, "_blank", "noopener,noreferrer"); else toast("This PDF is visible on the page. Select the original file again to open it separately.");
 }
 
 function addPage() {
@@ -787,14 +1038,14 @@ function duplicatePage() {
 
 function clearPage() {
   const page = activePage(); if (!page || !confirm("Clear all ink, text, and images from this page?")) return;
-  makePageSnapshot(); page.items = []; drawPage(); drawOverlays(); queueSave();
+  makePageSnapshot(); page.items = []; drawPage(); drawOverlays(); renderPages(); queueSave();
 }
 
 function deleteSelection() {
   const page = activePage(); if (!page || !selectedItemIds.size) return;
   makePageSnapshot(); page.items = page.items.filter((item) => !selectedItemIds.has(item.id));
   for (const id of selectedItemIds) imageCache.delete(id);
-  selectedItemIds = new Set(); drawPage(); drawOverlays(); queueSave();
+  selectedItemIds = new Set(); drawPage(); drawOverlays(); renderPages(); queueSave();
 }
 
 function copySelection(cut = false) {
@@ -807,7 +1058,7 @@ function copySelection(cut = false) {
 function pasteSelection() {
   const page = activePage(); if (!page || !copiedItems.length) return false;
   makePageSnapshot(); const copies = copiedItems.map((item) => { const clone = structuredClone(item); clone.id = createId(); if (clone.type === "stroke") clone.points = clone.points.map((point) => ({ ...point, x: point.x + 24, y: point.y + 24 })); else if ("x" in clone) { clone.x += 24; clone.y += 24; } else { clone.x1 += 24; clone.y1 += 24; clone.x2 += 24; clone.y2 += 24; } return clone; });
-  page.items.push(...copies); copiedItems = structuredClone(copies); selectedItemIds = new Set(copies.map((item) => item.id)); drawPage(); drawOverlays(); queueSave(); return true;
+  page.items.push(...copies); copiedItems = structuredClone(copies); selectedItemIds = new Set(copies.map((item) => item.id)); drawPage(); drawOverlays(); renderPages(); queueSave(); return true;
 }
 
 function renameDocument() {
@@ -858,7 +1109,14 @@ function duplicateDocument() {
 
 function deleteDocument() {
   const doc = activeDoc(); if (!doc || !confirm(`Delete “${doc.title}” and its pages?`)) return;
-  workspace.docs = workspace.docs.filter((item) => item.id !== doc.id); activeDocId = workspace.docs[0]?.id ?? null; activePageId = activeDoc()?.activePageId ?? activeDoc()?.pages?.[0]?.id ?? null; workspace.activeDocId = activeDocId; workspace.activePageId = activePageId; render(); queueSave();
+  const pdfIds = new Set((doc.pages || []).map((page) => page.pdfId).filter(Boolean));
+  workspace.docs = workspace.docs.filter((item) => item.id !== doc.id);
+  for (const pdfId of pdfIds) {
+    if (workspace.docs.some((item) => item.pages?.some((page) => page.pdfId === pdfId))) continue;
+    pdfByteCache.delete(pdfId); pdfDocumentCache.delete(pdfId);
+    void deletePdfLocally(pdfId).catch(() => {});
+  }
+  activeDocId = workspace.docs[0]?.id ?? null; activePageId = activeDoc()?.activePageId ?? activeDoc()?.pages?.[0]?.id ?? null; workspace.activeDocId = activeDocId; workspace.activePageId = activePageId; render(); queueSave();
 }
 
 function toggleFocus() { document.body.classList.toggle("focus-mode"); }
@@ -1035,7 +1293,7 @@ function addAiDraft(docId, pageId, text, heading) {
     const item = { id: createId(), type: "text", x: 48, y: Math.min(size.height - 180, 60 + page.items.length * 18), w: size.width - 96, h: 150, text: `${heading}\n${draft}`, color: "#18364a", size: 17 };
     if (activeDocId === docId && activePageId === pageId) makePageSnapshot();
     page.items.push(item);
-    if (activeDocId === docId && activePageId === pageId) { drawPage(); drawOverlays(); }
+    if (activeDocId === docId && activePageId === pageId) { drawPage(); drawOverlays(); renderPages(); }
   }
   doc.updatedAt = new Date().toISOString();
   queueSave();

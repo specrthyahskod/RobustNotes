@@ -8,7 +8,7 @@ The Anna edition is a responsive web workspace built separately from the RobustN
 - **Notebook canvas:** smooth pointer and stylus ink, pen colors and width, highlighter, glowing laser, eraser, line and geometric shapes, freehand/rectangle lasso selection, movable objects, and an image resize handle.
 - **Pages and paper:** add, duplicate, clear, rename, and reorder pages; Dot grid, ruled, Cornell, meeting, and weekly planner templates; fit-to-width zoom starts near 84%, with slider and typed percentage.
 - **Text and images:** editable text boxes on the canvas, rich text in text files, per-text color/size, image insertion from a file or clipboard, PNG export, and browser print-to-PDF for notebook pages.
-- **PDF attachments:** add a PDF to a notebook and reopen it from Anna storage. Canvas annotations are saved as page ink.
+- **PDF notebooks:** import a PDF and view every page inline, annotate it with the canvas tools, and search extracted selectable text. PDF.js is bundled locally so rendering works inside Anna’s frame restrictions; the original PDF is saved in Anna Files or, when that is unavailable, in private browser storage on the current device.
 - **AI and study:** optional RobustNotes AI sidebar uses Anna’s selected model for page-aware questions, handwriting OCR, and study-card drafts. OCR offers to replace selected handwriting with editable cursive-style text. A bundled deterministic tool reports word count, read time, and Markdown headings.
 - **AI inside the writing workflow:** one-click actions summarize a note/page, build an outline, extract action items or key points, and polish selected text. Each AI draft can be inserted directly into the open text note or as an editable text object on the canvas. Context includes searchable text from every page in the current note plus an image of the active canvas page when relevant.
 - **Reliable page continuity:** page/document navigation is saved with workspace content. Saves are serialized against Anna storage ETags, so fast edits and page switches cannot race each other and restore an older snapshot. Page thumbnails and recent-work snippets refresh after changes.
@@ -22,7 +22,7 @@ Anna apps run in a web sandbox, so some desktop behavior has a different boundar
 
 - Notes are stored in Anna’s private per-account app storage, not in the Windows device profile or desktop workspace. Anna handles updates through its app platform; this edition does not use the Windows self-updater.
 - Handwriting OCR and AI questions send the selected page snapshot and/or note text to Anna’s selected model after the user chooses the action. This does not run the desktop TrOCR model locally.
-- PDF files can be attached, stored, and opened for reference. The browser edition does not yet render imported PDF pages as the canvas background or extract their selectable text.
+- PDF files are rendered page by page by the bundled PDF.js engine. PDF attachments are limited to 15 MB and 50 notebook pages per import. Anna Files keeps the original available across sessions and devices; the browser fallback keeps it on the current device. Text-based PDFs add searchable text; scanned pages can still be viewed and annotated but need OCR to become searchable.
 - Study Music plays files the user selects in the browser. The desktop Funkwhale/Subsonic remote-library integration is not included because Anna’s web sandbox cannot connect safely to arbitrary user-selected pod origins yet.
 - Anna provides account identity in place of desktop local profiles. App updates and review are handled by Anna.
 
