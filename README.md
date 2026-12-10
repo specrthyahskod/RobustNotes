@@ -65,7 +65,7 @@ These are RobustNotes' product priorities and the way its features are put toget
 - Add movable text boxes to notebook and whiteboard pages, then double-click a box to edit it.
 - Import PDF pages into a notebook, annotate them, and export notebooks as PDFs or individual pages as PNG images.
 - Recognize handwriting with the optional local TrOCR-based OCR stack. Review and edit the transcription in a cursive-style preview before saving it as searchable page context.
-- Create cloze-style study cards from selected pages with PDF or recognized text.
+- Turn handwritten pages, OCR, and PDF text into saved cloze flashcards. The dashboard shows what is due; review ratings schedule the next session, and every card links back to its notebook page.
 - Focus mode hides the editor chrome. Theme choices include a high-contrast option.
 - Zoom starts at 84%; type a zoom value or use the lower-corner zoom controls.
 
@@ -153,7 +153,7 @@ Install Inno Setup 6, ensure `ISCC.exe` is available on `PATH`, then run from th
 .\packaging\build_windows.ps1
 ```
 
-The self-contained Windows executable is written to `dist\RobustNotes.exe`. The 1.0.6 setup installer is written to `packaging\output\RobustNotes-Setup-1.0.6.exe`; use that file for a normal installation. Installed Windows builds can check GitHub Releases from the editor's overflow menu and download an update installer, which updates the app in place and keeps local profiles and documents. Version 0.1.3 added multi-color text formatting in canvas text boxes and document renaming from the workspace menu. Version 0.1.4 improved installer downloads with retries for transient GitHub/CDN errors and checks that the complete file arrived. Version 0.1.5 bundled Python and Qt into one executable so launching it from Downloads does not depend on a neighboring `_internal` directory. Version 1.0.6 smooths freehand strokes, reduces tablet pressure jitter, prevents active background workers from being destroyed with a closing window, and adds optional Windows-account sign-in protected by DPAPI. To publish an update, keep `APP_VERSION` in `canvas_app.py` and `AppVersion` in `packaging/RobustNotes.iss` in sync, build the installer, then attach `RobustNotes-Setup-<version>.exe` to a stable GitHub Release on `specrthyahskod/RobustNotes`. The base bundle omits the optional OCR runtime to keep its size manageable; see `packaging/README.md` and `ocr-requirements.txt`.
+The self-contained Windows executable is written to `dist\RobustNotes.exe`; the setup installer is written to `packaging\output\RobustNotes-Setup-<version>.exe`. Use the setup installer for a normal installation. Installed Windows builds can check GitHub Releases from the editor's overflow menu and download an update installer, which updates the app in place and keeps local profiles and documents. Recent releases improved tablet ink stability, added optional Windows-account sign-in protected by DPAPI, and introduced saved flashcards with spaced review and links back to source pages. To publish an update, keep `APP_VERSION` in `canvas_app.py` and `AppVersion` in `packaging/RobustNotes.iss` in sync, build the installer, then attach `RobustNotes-Setup-<version>.exe` to a stable GitHub Release on `specrthyahskod/RobustNotes`. The base bundle omits the optional OCR runtime to keep its size manageable; see `packaging/README.md` and `ocr-requirements.txt`.
 
 ### Linux application bundle
 

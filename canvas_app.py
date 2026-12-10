@@ -32,7 +32,7 @@ from typing import Any, Optional, Sequence, TypedDict, cast
 from urllib.parse import urlencode, urlparse
 
 
-APP_VERSION = "0.2.8"
+APP_VERSION = "0.3.0"
 UPDATE_REPOSITORY = "specrthyahskod/RobustNotes"
 
 
@@ -565,6 +565,291 @@ def normalize_ocr_text(text: str) -> str:
     normalized = re.sub(r"([,;:])(?=\S)", r"\1 ", normalized)
     normalized = re.sub(r"\n{3,}", "\n\n", normalized)
     return normalized.strip()
+
+
+STUDY_DECK_FILE = ".study-cards.json"
+STUDY_DECK_LIMIT = 5_000
+
+
+def load_study_deck(path: Path) -> list[dict[str, Any]]:
+    """Load this profile's bounded local flashcard deck; ignore malformed entries."""
+    try:
+        if not path.is_file() or path.stat().st_size > 12 * 1024 * 1024:
+            return []
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(payload, list):
+        return []
+    cards: list[dict[str, Any]] = []
+    for record in payload[:STUDY_DECK_LIMIT]:
+        if not isinstance(record, dict):
+            continue
+        prompt, answer, card_id = record.get("prompt"), record.get("answer"), record.get("id")
+        if not all(isinstance(value, str) and value.strip() for value in (prompt, answer, card_id)):
+            continue
+        card = dict(record)
+        for key in ("dueAt", "intervalDays", "ease", "repetitions", "reviews"):
+            value = card.get(key)
+            if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+                card[key] = {"dueAt": 0.0, "intervalDays": 0.0, "ease": 2.5, "repetitions": 0, "reviews": 0}[key]
+        card["sourceFile"] = card.get("sourceFile") if isinstance(card.get("sourceFile"), str) else ""
+        card["sourcePage"] = card.get("sourcePage") if isinstance(card.get("sourcePage"), str) else ""
+        card["sourceTitle"] = card.get("sourceTitle") if isinstance(card.get("sourceTitle"), str) else "Your notes"
+        cards.append(card)
+    return cards
+
+
+def save_study_deck(path: Path, cards: Sequence[dict[str, Any]]) -> None:
+    """Atomically write a local study deck without exposing partial JSON on crash."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path: Optional[Path] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent,
+            prefix=".study-cards-", suffix=".tmp", delete=False,
+        ) as stream:
+            temporary_path = Path(stream.name)
+            json.dump(list(cards[:STUDY_DECK_LIMIT]), stream, ensure_ascii=False, separators=(",", ":"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary_path, path)
+    except OSError:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+        raise
+
+
+def schedule_study_card(card: dict[str, Any], rating: str, now: Optional[float] = None) -> None:
+    """Apply a small SM-2-inspired interval update after a student's self-rating."""
+    timestamp = time.time() if now is None else now
+    ease = max(1.3, min(3.0, float(card.get("ease", 2.5))))
+    interval = max(0.0, float(card.get("intervalDays", 0.0)))
+    repetitions = max(0, int(card.get("repetitions", 0)))
+    if rating == "again":
+        ease = max(1.3, ease - 0.2)
+        interval = 10 / (24 * 60)
+        repetitions = 0
+    elif rating == "hard":
+        ease = max(1.3, ease - 0.15)
+        interval = max(1.0, interval * 1.2)
+        repetitions += 1
+    elif rating == "good":
+        interval = 1.0 if repetitions == 0 else 3.0 if repetitions == 1 else max(1.0, interval * ease)
+        repetitions += 1
+    elif rating == "easy":
+        ease = min(3.0, ease + 0.15)
+        interval = 4.0 if repetitions == 0 else max(2.0, interval * ease * 1.3)
+        repetitions += 1
+    card["ease"] = round(ease, 2)
+    card["intervalDays"] = round(interval, 4)
+    card["repetitions"] = repetitions
+    card["reviews"] = max(0, int(card.get("reviews", 0))) + 1
+    card["lastReviewedAt"] = timestamp
+    card["lastRating"] = rating
+    card["dueAt"] = timestamp + interval * 24 * 60 * 60
+
+
+class StudyReviewDialog(QDialog):
+    """Focused review session for due cards, with source links and saved scheduling."""
+
+    RATINGS = (("again", "Again", "#A84150"), ("hard", "Hard", "#B66B24"), ("good", "Good", "#16806E"), ("easy", "Easy", "#356CB2"))
+
+    def __init__(
+        self,
+        deck_path: Path,
+        cards: Sequence[dict[str, Any]],
+        parent: Optional[QWidget] = None,
+        source_opener=None,
+        card_ids: Optional[set[str]] = None,
+    ):
+        super().__init__(parent)
+        self.deck_path = deck_path
+        self.deck = list(cards[:STUDY_DECK_LIMIT])
+        now = time.time()
+        self.cards = [
+            card for card in self.deck
+            if (card.get("id") in card_ids if card_ids is not None else float(card.get("dueAt", 0.0)) <= now)
+        ]
+        self.source_opener = source_opener
+        self.position = 0
+        self.revealed = False
+        self.reviewed = 0
+        self.setWindowTitle("RobustNotes · Study review")
+        self.setMinimumSize(620, 480)
+        self.resize(760, 560)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(30, 26, 30, 24)
+        layout.setSpacing(14)
+        header = QHBoxLayout()
+        title_block = QVBoxLayout()
+        title = QLabel("Study sprint")
+        title.setObjectName("Brand")
+        subtitle = QLabel("Recall first. Reveal, then rate how well you knew it.")
+        subtitle.setObjectName("Muted")
+        title_block.addWidget(title)
+        title_block.addWidget(subtitle)
+        header.addLayout(title_block, 1)
+        self.progress_label = QLabel("")
+        self.progress_label.setObjectName("Eyebrow")
+        header.addWidget(self.progress_label, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addLayout(header)
+
+        self.source_label = QLabel("")
+        self.source_label.setObjectName("Muted")
+        layout.addWidget(self.source_label)
+        self.prompt_label = QLabel("")
+        self.prompt_label.setWordWrap(True)
+        self.prompt_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.prompt_label.setMinimumHeight(165)
+        self.prompt_label.setStyleSheet("font-size:23px; font-weight:650; padding:24px; background:#f4f7f8; border:1px solid #dfe7eb; border-radius:16px; color:#1e2d3b")
+        layout.addWidget(self.prompt_label, 1)
+        self.answer_label = QLabel("")
+        self.answer_label.setWordWrap(True)
+        self.answer_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.answer_label.setStyleSheet("font-size:19px; font-weight:600; padding:8px; color:#078a91")
+        layout.addWidget(self.answer_label)
+
+        source_row = QHBoxLayout()
+        self.source_button = QPushButton("Open source note ↗")
+        self.source_button.setObjectName("QuietButton")
+        self.source_button.clicked.connect(self.open_source)
+        source_row.addWidget(self.source_button)
+        self.edit_button = QPushButton("Edit card")
+        self.edit_button.setObjectName("QuietButton")
+        self.edit_button.clicked.connect(self.edit_card)
+        source_row.addWidget(self.edit_button)
+        source_row.addStretch(1)
+        self.skip_button = QPushButton("Skip for now")
+        self.skip_button.clicked.connect(self.skip_card)
+        source_row.addWidget(self.skip_button)
+        layout.addLayout(source_row)
+
+        self.reveal_button = QPushButton("Show answer")
+        self.reveal_button.setObjectName("PrimaryButton")
+        self.reveal_button.clicked.connect(self.reveal_answer)
+        layout.addWidget(self.reveal_button)
+        self.rating_row = QHBoxLayout()
+        self.rating_buttons: dict[str, QPushButton] = {}
+        for rating, label, color in self.RATINGS:
+            button = QPushButton(label)
+            button.setEnabled(False)
+            button.setMinimumHeight(42)
+            button.setStyleSheet(f"QPushButton:enabled {{ background:{color}; color:white; border:0; border-radius:8px; font-weight:700; padding:8px 18px; }}")
+            button.clicked.connect(lambda _checked=False, selected=rating: self.rate_card(selected))
+            self.rating_buttons[rating] = button
+            self.rating_row.addWidget(button)
+        layout.addLayout(self.rating_row)
+        self.setStyleSheet(WORKSPACE_STYLE)
+        self.show_card()
+
+    def show_card(self) -> None:
+        if self.position >= len(self.cards):
+            self.finish_session()
+            return
+        card = self.cards[self.position]
+        self.revealed = False
+        self.progress_label.setText(f"CARD {self.position + 1:02d} / {len(self.cards):02d}")
+        source = str(card.get("sourceTitle") or "Your notes")
+        page = str(card.get("sourcePage") or "")
+        self.source_label.setText(f"{source}{f'  ·  {page}' if page else ''}")
+        self.source_button.setVisible(bool(card.get("sourceFile")) and self.source_opener is not None)
+        self.prompt_label.setText(str(card.get("prompt", "")))
+        self.answer_label.clear()
+        self.reveal_button.setEnabled(True)
+        self.reveal_button.show()
+        for button in self.rating_buttons.values():
+            button.setEnabled(False)
+
+    def reveal_answer(self) -> None:
+        if self.position >= len(self.cards):
+            return
+        self.revealed = True
+        self.answer_label.setText(self.cards[self.position]["answer"])
+        self.reveal_button.setEnabled(False)
+        for button in self.rating_buttons.values():
+            button.setEnabled(True)
+
+    def rate_card(self, rating: str) -> None:
+        if not self.revealed or self.position >= len(self.cards):
+            return
+        card = self.cards[self.position]
+        previous = dict(card)
+        schedule_study_card(card, rating)
+        try:
+            save_study_deck(self.deck_path, self.deck)
+        except OSError as error:
+            card.clear()
+            card.update(previous)
+            QMessageBox.warning(self, "Review not saved", f"Your rating could not be saved. Check that the local workspace is writable.\n\n{error}")
+            return
+        self.reviewed += 1
+        self.position += 1
+        self.show_card()
+
+    def skip_card(self) -> None:
+        self.position += 1
+        self.show_card()
+
+    def open_source(self) -> None:
+        if self.position < len(self.cards) and self.source_opener is not None:
+            self.source_opener(self.cards[self.position])
+
+    def edit_card(self) -> None:
+        if self.position >= len(self.cards):
+            return
+        card = self.cards[self.position]
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Edit flashcard")
+        dialog.setMinimumWidth(520)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel("Prompt"))
+        prompt_input = QTextEdit(str(card.get("prompt", "")))
+        prompt_input.setMinimumHeight(115)
+        layout.addWidget(prompt_input)
+        layout.addWidget(QLabel("Answer"))
+        answer_input = QTextEdit(str(card.get("answer", "")))
+        answer_input.setMaximumHeight(85)
+        layout.addWidget(answer_input)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.setStyleSheet(WORKSPACE_STYLE)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        prompt = prompt_input.toPlainText().strip()
+        answer = answer_input.toPlainText().strip()
+        if not prompt or not answer:
+            QMessageBox.information(self, "Prompt and answer required", "Add both a prompt and an answer to save this card.")
+            return
+        previous_prompt, previous_answer = card.get("prompt"), card.get("answer")
+        card["prompt"], card["answer"] = prompt[:4000], answer[:2000]
+        try:
+            save_study_deck(self.deck_path, self.deck)
+        except OSError as error:
+            card["prompt"], card["answer"] = previous_prompt, previous_answer
+            QMessageBox.warning(self, "Card not saved", f"The edited flashcard could not be saved.\n\n{error}")
+            return
+        self.show_card()
+
+    def finish_session(self) -> None:
+        self.prompt_label.setStyleSheet("font-size:23px; font-weight:650; padding:24px; background:#f4f7f8; border:1px solid #dfe7eb; border-radius:16px; color:#1e2d3b")
+        self.prompt_label.setText("Review complete" if self.reviewed else "No cards reviewed this time")
+        self.source_label.setText(f"{self.reviewed} card{'s' if self.reviewed != 1 else ''} reviewed · your next interval is saved automatically")
+        self.answer_label.setText("Keep going tomorrow; cards return when they’re due.")
+        self.progress_label.setText("SESSION COMPLETE")
+        self.source_button.hide()
+        self.edit_button.hide()
+        self.skip_button.hide()
+        self.reveal_button.setText("Done")
+        self.reveal_button.setEnabled(True)
+        self.reveal_button.clicked.disconnect()
+        self.reveal_button.clicked.connect(self.accept)
+        for button in self.rating_buttons.values():
+            button.hide()
+
 
 
 def extract_handwriting_line_crops(image_png: bytes):
@@ -2595,6 +2880,7 @@ class NotebookWindow(QMainWindow):
         on_saved=None,
         settings_path: Optional[Path] = None,
         template_name: str = "Dot grid",
+        on_open_study_source=None,
         parent: Optional[QWidget] = None,
     ):
         super().__init__(parent)
@@ -2603,6 +2889,7 @@ class NotebookWindow(QMainWindow):
         self.document_type = document_type
         self.document_title = self.document_path.stem if self.document_path else "Untitled notebook"
         self.on_saved = on_saved
+        self.on_open_study_source = on_open_study_source
         self.is_loading_document = True
         self.setWindowTitle(f"{self.document_title} — RobustNotes Studio")
         self.resize(1500, 920)
@@ -2616,6 +2903,12 @@ class NotebookWindow(QMainWindow):
         self._saved_canvas_image_keys: dict[Path, int] = {}
         self.imported_pdf_texts: list[tuple[str, str]] = []
         self.ai_history: list[dict[str, str]] = []
+        study_root = (
+            Path(settings_path).parent
+            if settings_path is not None
+            else Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
+        )
+        self.study_deck_path = study_root / STUDY_DECK_FILE
         self.calculator_dialog: Optional[CalculatorDialog] = None
         self.ai_settings = (
             QSettings(str(settings_path), QSettings.Format.IniFormat)
@@ -3015,7 +3308,7 @@ class NotebookWindow(QMainWindow):
         new_page_btn.setIconSize(QSize(16, 16))
         new_page_btn.setAccessibleName("New page")
         new_page_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        new_page_btn.clicked.connect(self.add_new_page)
+        new_page_btn.clicked.connect(lambda: self.show_new_page_menu(new_page_btn))
         layout.addWidget(new_page_btn)
 
         self.page_list = QListWidget()
@@ -3905,8 +4198,26 @@ class NotebookWindow(QMainWindow):
         if hasattr(self, "ai_context_label"):
             self.update_ai_page_label()
 
-    def add_new_page(self) -> None:
-        self.add_page()
+    def show_new_page_menu(self, anchor: QWidget) -> None:
+        menu = QMenu(self)
+        if self.document_type == "notebook":
+            for template_name in ("Dot grid", "Ruled", "Cornell notes", "Meeting notes", "Weekly planner", "A5"):
+                action = menu.addAction(template_name)
+                action.triggered.connect(
+                    lambda _checked=False, selected=template_name: self.add_new_page(selected)
+                )
+        else:
+            action = menu.addAction("Blank page")
+            action.triggered.connect(lambda: self.add_new_page())
+        menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
+
+    def add_new_page(self, template_name: str = "Dot grid") -> None:
+        if self.document_type == "notebook":
+            page_number = len(self.pages) + 1
+            page_pixmap = self.make_notebook_template(self.load_or_create_template(), template_name)
+            self.add_page(page_pixmap, f"Page {page_number}")
+        else:
+            self.add_page()
         self.save_document()
 
     def switch_page(self, index: int) -> None:
@@ -4100,7 +4411,7 @@ class NotebookWindow(QMainWindow):
             if not self.pages[self.page_list.row(item)].source_name:
                 ruling_action = menu.addAction("Change page layout…")
             menu.addSeparator()
-            study_action = menu.addAction("Study selected page(s)…")
+            study_action = menu.addAction("Create & study flashcards…")
             export_image_action = menu.addAction("Export page as image…")
         delete_action = menu.addAction("Delete page")
         chosen = menu.exec(self.page_list.mapToGlobal(position))
@@ -4122,7 +4433,7 @@ class NotebookWindow(QMainWindow):
     def change_page_layout(self, index: int) -> None:
         if self.document_type != "notebook" or not (0 <= index < len(self.pages)):
             return
-        choices = ["Dot grid", "Cornell notes", "Meeting notes", "Weekly planner"]
+        choices = ["Dot grid", "Ruled", "Cornell notes", "Meeting notes", "Weekly planner", "A5"]
         current = self.page_list.item(index).text()
         selected, accepted = QInputDialog.getItem(self, "Change page layout", "Layout:", choices, 0, False)
         if not accepted:
@@ -4162,67 +4473,96 @@ class NotebookWindow(QMainWindow):
         selected_rows = sorted({self.page_list.row(selected) for selected in self.page_list.selectedItems()})
         if index not in selected_rows:
             selected_rows = [index]
-        source = " ".join(
-            part
-            for row in selected_rows
-            for part in (self.pages[row].source_text, self.pages[row].ocr_text)
-            if part
-        ).strip()
+        source_pages: list[tuple[str, str]] = []
+        for row in selected_rows:
+            scene = self.pages[row]
+            parts = [scene.source_text, scene.ocr_text]
+            parts.extend(
+                item.toPlainText()
+                for item in scene.items()
+                if isinstance(item, QGraphicsTextItem) and item.toPlainText().strip()
+            )
+            source_pages.append((self.page_list.item(row).text(), "\n".join(part.strip() for part in parts if part and part.strip())))
+        source = "\n".join(text for _title, text in source_pages).strip()
         sentences = [part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+", source) if len(part.split()) >= 7]
         if not sentences:
-            QMessageBox.information(self, "No study text yet", "The selected page(s) have no extracted text. Import a text PDF or run handwriting recognition first.")
+            QMessageBox.information(self, "Add text before studying", "RobustNotes can make cards from searchable PDF text, handwriting OCR, or text boxes on the page. Add or recognize some text, then try again.")
             return
-        cards = []
-        for sentence in sentences[:30]:
-            words = sentence.split()
-            answer = " ".join(words[:min(3, max(1, len(words) // 5))])
-            prompt = sentence.replace(answer, "________", 1)
-            cards.append((prompt, answer))
+        sentences_by_page: list[tuple[str, str]] = []
+        for page_title, page_source in source_pages:
+            sentences_by_page.extend(
+                (page_title, sentence.strip())
+                for sentence in re.split(r"(?<=[.!?])\s+|\n+", page_source)
+                if len(sentence.split()) >= 7
+            )
 
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Study this page")
-        dialog.resize(620, 360)
-        layout = QVBoxLayout(dialog)
-        progress = QLabel("")
-        progress.setObjectName("Muted")
-        layout.addWidget(progress)
-        prompt_label = QLabel("")
-        prompt_label.setWordWrap(True)
-        prompt_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        prompt_label.setStyleSheet("font-size:22px; font-weight:650; padding:24px")
-        layout.addWidget(prompt_label, 1)
-        answer_label = QLabel("")
-        answer_label.setWordWrap(True)
-        answer_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        answer_label.setStyleSheet("font-size:18px; color:#58E0E7")
-        layout.addWidget(answer_label)
-        controls = QHBoxLayout()
-        reveal = QPushButton("Reveal answer")
-        previous = QPushButton("Previous")
-        next_button = QPushButton("Next card")
-        controls.addWidget(previous)
-        controls.addStretch(1)
-        controls.addWidget(reveal)
-        controls.addWidget(next_button)
-        layout.addLayout(controls)
-        state = {"index": 0}
-
-        def show_card():
-            card_index = state["index"]
-            progress.setText(f"CARD {card_index + 1:02d}  /  {len(cards):02d}")
-            prompt_label.setText(cards[card_index][0])
-            answer_label.clear()
-        def show_answer():
-            answer_label.setText(cards[state["index"]][1])
-        def move(delta: int):
-            state["index"] = (state["index"] + delta) % len(cards)
-            show_card()
-        reveal.clicked.connect(show_answer)
-        previous.clicked.connect(lambda: move(-1))
-        next_button.clicked.connect(lambda: move(1))
-        show_card()
-        dialog.setStyleSheet(WORKSPACE_STYLE)
+        stop_words = {
+            "about", "after", "again", "against", "among", "because", "before", "being", "between", "could",
+            "does", "doing", "during", "each", "from", "have", "into", "just", "more", "most", "other",
+            "over", "same", "should", "some", "such", "than", "that", "their", "them", "then", "there",
+            "these", "they", "this", "those", "through", "under", "very", "what", "when", "where", "which",
+            "while", "with", "would", "your", "and", "are", "but", "for", "has", "her", "him", "his", "its",
+            "not", "our", "out", "she", "the", "was", "were", "will", "you",
+        }
+        deck = load_study_deck(self.study_deck_path)
+        existing = {
+            (str(card.get("sourceFile", "")), str(card.get("sourcePage", "")), str(card.get("prompt", "")).casefold(), str(card.get("answer", "")).casefold())
+            for card in deck
+        }
+        new_card_ids: set[str] = set()
+        timestamp = time.time()
+        if len(deck) >= STUDY_DECK_LIMIT:
+            QMessageBox.information(self, "Study deck is full", "This profile has reached the 5,000-card limit. Remove older cards from the study deck before creating more.")
+            return
+        for page_title, sentence in sentences_by_page[:50]:
+            if len(deck) >= STUDY_DECK_LIMIT:
+                break
+            terms = re.findall(r"\b[\w'-]{3,}\b", sentence, flags=re.UNICODE)
+            key_terms = [term for term in terms if term.casefold() not in stop_words]
+            if not key_terms:
+                key_terms = terms
+            if not key_terms:
+                continue
+            answer = max(key_terms, key=lambda term: (len(term), term[:1].isupper()))
+            prompt = re.sub(rf"\b{re.escape(answer)}\b", "________", sentence, count=1, flags=re.IGNORECASE)
+            signature = (self.document_path.name if self.document_path else "", page_title, prompt.casefold(), answer.casefold())
+            if signature in existing:
+                continue
+            existing.add(signature)
+            card_id = uuid.uuid4().hex
+            deck.append({
+                "id": card_id,
+                "prompt": prompt,
+                "answer": answer,
+                "sourceFile": self.document_path.name if self.document_path else "",
+                "sourcePage": page_title,
+                "sourceTitle": self.document_title,
+                "createdAt": timestamp,
+                "dueAt": timestamp,
+                "intervalDays": 0.0,
+                "ease": 2.5,
+                "repetitions": 0,
+                "reviews": 0,
+            })
+            new_card_ids.add(card_id)
+        if not new_card_ids:
+            QMessageBox.information(self, "Cards already in your deck", "There are no new cloze cards to add from these pages. Your existing cards are saved in the Study Review on the workspace dashboard.")
+            return
+        try:
+            save_study_deck(self.study_deck_path, deck)
+        except OSError as error:
+            QMessageBox.warning(self, "Study cards not saved", f"The local study deck could not be saved.\n\n{error}")
+            return
+        if len(new_card_ids) < len(sentences_by_page[:50]):
+            self.statusBar().showMessage(f"Added {len(new_card_ids)} new cards; duplicates were skipped.", 5000)
+        dialog = StudyReviewDialog(
+            self.study_deck_path, deck, self,
+            source_opener=self.on_open_study_source,
+            card_ids=new_card_ids,
+        )
         dialog.exec()
+        if self.on_saved:
+            self.on_saved()
 
     def duplicate_page(self, index: int) -> None:
         if self.document_type != "notebook" or not (0 <= index < len(self.pages)):
@@ -5039,13 +5379,25 @@ class NotebookWindow(QMainWindow):
         if template_name == "Dot grid" or base.isNull():
             return QPixmap(base)
         pixmap = QPixmap(base.size())
-        pixmap.fill(QColor("#FFFFFF"))
+        pixmap.fill(QColor("#F8F7E9" if template_name == "A5" else "#FFFFFF"))
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         width, height = pixmap.width(), pixmap.height()
         blue = QColor("#D8E5F3")
         accent = QColor("#E8A2A2")
-        if template_name == "Cornell notes":
+        if template_name == "A5":
+            painter.setPen(QPen(QColor("#E2E5DC"), max(1, round(height / 1273))))
+            first_rule = round(height * 0.082)
+            rule_spacing = max(1, round(height * 0.0415))
+            for y in range(first_rule, height, rule_spacing):
+                painter.drawLine(0, y, width, y)
+            painter.setPen(QPen(QColor("#E06B70"), max(1, round(width / 900))))
+            painter.drawLine(round(width * 0.154), 0, round(width * 0.154), height)
+        elif template_name == "Ruled":
+            painter.setPen(QPen(blue, 2))
+            for y in range(58, height - 24, 28):
+                painter.drawLine(0, y, width, y)
+        elif template_name == "Cornell notes":
             painter.setPen(QPen(blue, 2))
             for y in range(190, height - 35, 58):
                 painter.drawLine(70, y, width - 65, y)
@@ -5865,6 +6217,10 @@ class WorkspaceWindow(QMainWindow):
         capture_button.setToolTip("Save a thought to your local workspace inbox")
         capture_button.clicked.connect(self.quick_capture)
         search_row.addWidget(capture_button)
+        self.study_review_button = QPushButton("Study review")
+        self.study_review_button.setToolTip("Review due flashcards generated from your notebook pages")
+        self.study_review_button.clicked.connect(self.review_due_cards)
+        search_row.addWidget(self.study_review_button)
         backup_button = QPushButton("Encrypted backup…")
         backup_button.setToolTip("Create a password-protected copy of this local workspace")
         backup_button.clicked.connect(self.show_backup_menu)
@@ -5941,6 +6297,64 @@ class WorkspaceWindow(QMainWindow):
         self.profile_name_action.setText(name)
         self.stack.setCurrentWidget(self.dashboard_page)
         self.refresh_documents()
+
+    @property
+    def study_deck_path(self) -> Path:
+        return self.workspace_dir / STUDY_DECK_FILE
+
+    def update_study_review_button(self) -> None:
+        if not hasattr(self, "study_review_button"):
+            return
+        deck = load_study_deck(self.study_deck_path)
+        due_count = sum(float(card.get("dueAt", 0)) <= time.time() for card in deck)
+        total = len(deck)
+        self.study_review_button.setText(f"Study review  ·  {due_count} due")
+        self.study_review_button.setToolTip(
+            f"Review {due_count} due card{'s' if due_count != 1 else ''} from your saved deck ({total} total)"
+            if total else "Generate cloze cards from notebook pages, then review them here"
+        )
+
+    def review_due_cards(self) -> None:
+        deck = load_study_deck(self.study_deck_path)
+        now = time.time()
+        due = [card for card in deck if float(card.get("dueAt", 0)) <= now]
+        if not due:
+            future = [float(card["dueAt"]) for card in deck if float(card.get("dueAt", 0)) > now]
+            if future:
+                next_review = datetime.fromtimestamp(min(future)).astimezone().strftime("%b %d · %I:%M %p")
+                message = f"You’re all caught up. Your next card is due {next_review}."
+            else:
+                message = "Create a few cards from searchable notebook text or handwriting OCR to start your review deck."
+            QMessageBox.information(self, "No cards due", message)
+            return
+        dialog = StudyReviewDialog(
+            self.study_deck_path, deck, self, source_opener=self.open_study_source
+        )
+        dialog.exec()
+        self.update_study_review_button()
+
+    def open_study_source(self, card: dict[str, Any]) -> None:
+        source_name = card.get("sourceFile")
+        if not isinstance(source_name, str) or Path(source_name).name != source_name:
+            return
+        workspace_root = self.workspace_dir.resolve()
+        source_path = (workspace_root / source_name).resolve()
+        if source_path.parent != workspace_root or source_path.suffix.lower() != ".rnote" or not source_path.is_file():
+            QMessageBox.information(self, "Source note unavailable", "This card’s source note has been moved or renamed. The card is still available to review.")
+            return
+        self.open_notebook(source_path, "notebook")
+        source_window = next((
+            window for window in self.open_windows
+            if isinstance(window, NotebookWindow) and window.document_path == source_path
+        ), None)
+        if source_window is None:
+            return
+        page_title = card.get("sourcePage")
+        if isinstance(page_title, str):
+            row = next((i for i in range(source_window.page_list.count()) if source_window.page_list.item(i).text() == page_title), -1)
+            if row >= 0:
+                source_window.page_list.setCurrentRow(row)
+        self.show_document(source_window, source_window.document_title)
 
     def open_daily_note(self) -> None:
         """Open or create one dated Markdown note in this profile's workspace."""
@@ -6495,7 +6909,7 @@ class WorkspaceWindow(QMainWindow):
         title = self.ask_title("My notebook")
         if not title:
             return
-        templates = ["Dot grid", "Cornell notes", "Meeting notes", "Weekly planner"]
+        templates = ["Dot grid", "Ruled", "Cornell notes", "Meeting notes", "Weekly planner", "A5"]
         template, accepted = QInputDialog.getItem(self, "Choose a notebook template", "Start with:", templates, 0, False)
         if accepted:
             self.open_notebook(self.unique_path(title, ".rnote"), "notebook", template)
@@ -6512,6 +6926,7 @@ class WorkspaceWindow(QMainWindow):
                 return
         window = NotebookWindow(
             path, document_type, self.refresh_documents, self.workspace_dir / "settings.ini", template_name,
+            on_open_study_source=self.open_study_source,
             parent=self.document_stack,
         )
         window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
@@ -6606,6 +7021,7 @@ class WorkspaceWindow(QMainWindow):
             self.documents_list.addItem(item)
         count = self.documents_list.count()
         self.document_count.setText(f"{count} result{'s' if count != 1 else ''}" if terms else f"{count} item{'s' if count != 1 else ''}")
+        self.update_study_review_button()
         if count == 0:
             message = "Your workspace is ready. Create a notebook, text file, or whiteboard to begin." if not terms else "No local notes matched that search."
             self.documents_list.addItem(message)
