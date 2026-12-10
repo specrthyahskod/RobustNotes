@@ -52,6 +52,7 @@ These are RobustNotes' product priorities and the way its features are put toget
 - Search across document titles, text files, notebook page names, searchable PDF text, recognized handwriting, tags, and folders.
 - Organize documents with favorites, tags, logical folders, and links/backlinks.
 - Reorder notebook pages by dragging them in the page rail.
+- Collapse the page rail from its close button or toolbar toggle to give the canvas more room; reopen it from the toolbar.
 - Duplicate a notebook page, clear its annotations, rename it, or restore a saved version.
 - Choose Dot grid, Cornell notes, Meeting notes, or Weekly planner page layouts.
 
@@ -65,6 +66,7 @@ These are RobustNotes' product priorities and the way its features are put toget
 - Add movable text boxes to notebook and whiteboard pages, then double-click a box to edit it.
 - Import PDF pages into a notebook, annotate them, and export notebooks as PDFs or individual pages as PNG images.
 - Recognize handwriting with the optional local TrOCR-based OCR stack. Review and edit the transcription in a cursive-style preview before saving it as searchable page context.
+- Generate an editable AI Study Pack from selected notebook pages: a grounded summary, key ideas, and review cards with evidence snippets. Save the summary as a separate notebook page, or add the cards to the local spaced-review deck. The dashboard shows due cards, and each review card links back to its source page.
 - Turn handwritten pages, OCR, and PDF text into saved cloze flashcards. The dashboard shows what is due; review ratings schedule the next session, and every card links back to its notebook page.
 - Focus mode hides the editor chrome. Theme choices include a high-contrast option.
 - Zoom starts at 84%; type a zoom value or use the lower-corner zoom controls.
@@ -73,6 +75,7 @@ These are RobustNotes' product priorities and the way its features are put toget
 
 - Toggle the page-aware AI sidebar open or closed.
 - Ask questions using the current page image and any available imported PDF or OCR text.
+- Create a Study Pack using selected pages, then edit its summary, key ideas, questions, and source evidence before saving.
 - Optional voice input converts speech to text locally when the speech-recognition dependencies are installed.
 - Open Study Music from the editor toolbar in a separate, non-modal window. Close it to return to the canvas while music continues playing. Queue local audio files or search and stream tracks from a connected [Funkwhale](https://funkwhale.audio/) pod. The player includes saved playlists, queue navigation, shuffle/repeat, seeking, saved volume, and optional 25/50/90-minute focus sessions that stop playback when time is up.
 
@@ -86,7 +89,7 @@ These are RobustNotes' product priorities and the way its features are put toget
 4. Use the player controls to pause, skip, seek, shuffle, repeat, stop, or adjust volume. Choose **Save playlist** to save the current queue on this device, and **My playlists** to load it later. A playlist with local tracks stores their file paths, so moving or deleting a source file makes that playlist entry unavailable.
 5. Start a **25**, **50**, or **90-minute Focus session** to stop music when the timer ends. Closing the Study Music window leaves playback running; logging out stops playback and clears the Funkwhale API password from memory.
 
-**AI integration status:** the current desktop chat adapter expects a locally hosted Ollama-compatible chat endpoint (configurable in the app or with `ROBUSTNOTES_OLLAMA_URL` and `ROBUSTNOTES_MODEL`). RobustNotes' own trained SLM and its runtime are not included in this repository yet; connecting that model is future integration work.
+**AI integration status:** the current desktop chat adapter expects a locally hosted Ollama-compatible chat endpoint (configurable in the app or with `ROBUSTNOTES_OLLAMA_URL` and `ROBUSTNOTES_MODEL`). The AI Study Pack and page-aware Q&A use that configured model; RobustNotes' own trained SLM and its runtime are not included in this repository yet. Review model output before saving it to your notes.
 
 ### Privacy, backup, and recovery
 
