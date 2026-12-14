@@ -11,7 +11,7 @@ const MAX_ITEMS = 50;
 const MAX_PDF_PAGES = 50;
 const PAGE = { notebook: { width: 900, height: 1273 }, whiteboard: { width: 1280, height: 900 } };
 const $ = (id) => document.getElementById(id);
-const els = Object.fromEntries(["app", "document-list", "search", "new-document", "export-workspace", "dashboard", "document-view", "canvas-toolbar", "text-toolbar", "page-rail", "page-list", "canvas-viewport", "page-canvas", "canvas-overlays", "text-editor-wrap", "text-editor", "document-crumb", "save-state", "storage-label", "rename-document", "favorite-document", "open-ai", "more-actions", "add-page", "duplicate-page", "clear-page", "undo", "redo", "export-page", "print-notebook", "study-cards", "analyze-text", "canvas-zoom", "zoom-number", "zoom-slider", "zoom-out", "zoom-in", "zoom-fit", "canvas-page-count", "canvas-status", "subtool", "ink-size", "size-label", "custom-color", "image-input", "pdf-input", "open-pdf", "ocr", "text-color", "text-size", "ai-panel", "ai-context", "ai-messages", "ai-input", "send-ai", "close-ai", "voice-input", "toast", "empty-state", "import-workspace"].map((id) => [id.replace(/-([a-z])/g, (_, c) => c.toUpperCase()), $(id)]));
+const els = Object.fromEntries(["app", "document-list", "search", "new-document", "export-workspace", "dashboard", "document-view", "canvas-toolbar", "text-toolbar", "page-rail", "page-list", "canvas-viewport", "page-canvas", "canvas-overlays", "text-editor-wrap", "text-editor", "document-crumb", "save-state", "storage-label", "rename-document", "favorite-document", "study-tools", "more-actions", "add-page", "duplicate-page", "clear-page", "undo", "redo", "export-page", "print-notebook", "analyze-text", "canvas-zoom", "zoom-number", "zoom-slider", "zoom-out", "zoom-in", "zoom-fit", "canvas-page-count", "canvas-status", "subtool", "ink-size", "size-label", "custom-color", "image-input", "pdf-input", "open-pdf", "ocr", "text-color", "text-size", "ai-panel", "ai-context", "ai-messages", "ai-input", "send-ai", "close-ai", "voice-input", "toast", "empty-state", "import-workspace", "study-tools-dialog", "close-study-tools", "study-source-label", "study-output", "study-card-count", "insert-study-result"].map((id) => [id.replace(/-([a-z])/g, (_, c) => c.toUpperCase()), $(id)]));
 els.saveDot = document.querySelector(".save-dot");
 
 let anna = null;
@@ -50,6 +50,9 @@ let musicRepeat = false;
 let copiedItems = [];
 let selectedItemIds = new Set();
 let editingTextId = null;
+let currentStudyResult = "";
+let activeStudyCardId = null;
+let studyCardRevealed = false;
 const imageCache = new Map();
 
 const ctx = els.pageCanvas.getContext("2d", { alpha: true, desynchronized: true });
@@ -165,7 +168,7 @@ function render() {
   els.emptyState.hidden = Boolean(doc) || workspace.docs.length > 0;
   renderDocList();
   updateAiContext();
-  if (!doc) return;
+  if (!doc) { els.studyTools.disabled = true; els.openAi.disabled = true; els.renameDocument.disabled = true; els.favoriteDocument.disabled = true; els.moreActions.disabled = true; return; }
   els.documentCrumb.textContent = doc.title;
   els.renameDocument.disabled = false;
   els.favoriteDocument.disabled = false;
@@ -173,6 +176,7 @@ function render() {
   els.favoriteDocument.title = doc.favorite ? "Remove from favorites" : "Add to favorites";
   els.openPdf.hidden = !activePage()?.pdfName;
   els.openAi.disabled = false;
+  els.studyTools.disabled = false;
   els.moreActions.disabled = false;
   const isCanvas = doc.type !== "text";
   els.canvasToolbar.hidden = !isCanvas;
@@ -1089,7 +1093,7 @@ function restoreRevision() {
 }
 
 function moreMenu() {
-  const action = prompt("More actions: type one\norganize · save version · restore version · duplicate · delete · focus · calculator · music · study cards · import backup");
+  const action = prompt("More actions: type one\norganize · save version · restore version · duplicate · delete · focus · calculator · music · study tools · import backup");
   if (action === "organize") organizeDocument();
   if (action === "save version") addRevision();
   if (action === "restore version") restoreRevision();
@@ -1098,7 +1102,7 @@ function moreMenu() {
   if (action === "focus") toggleFocus();
   if (action === "calculator") calculator();
   if (action === "music") openMusic();
-  if (action === "study cards") { showAi(); void askAi("", "cards", { heading: "Study cards" }); }
+  if (action === "study tools") openStudyTools();
   if (action === "import backup") els.importWorkspace.click();
 }
 
@@ -1271,7 +1275,7 @@ function contextForDocument(doc, currentPageId) {
   }).join("\n\n");
 }
 
-function addAiDraft(docId, pageId, text, heading) {
+function addNoteDraft(docId, pageId, text, heading) {
   const doc = workspace.docs.find((entry) => entry.id === docId);
   if (!doc) { toast("The original note is no longer in this workspace."); return; }
   const draft = String(text).trim();
@@ -1297,7 +1301,105 @@ function addAiDraft(docId, pageId, text, heading) {
   }
   doc.updatedAt = new Date().toISOString();
   queueSave();
-  toast(`AI draft added to “${doc.title}”. Review and edit it in the note.`);
+  toast(`Draft added to “${doc.title}”. Review and edit it in the note.`);
+}
+
+const STUDY_STOP_WORDS = new Set("about after again against all also am an and any are as at be because been before being between both but by can could did do does doing down during each few for from further had has have having he her here hers herself him himself his how i if in into is it its itself just more most my myself no nor not of off on once only or other our ours ourselves out over own same she should so some such than that the their theirs them themselves then there these they this those through to too under until up very was we were what when where which while who whom why will with would you your yours".split(" "));
+function noteTextForStudy(doc = activeDoc()) {
+  if (!doc) return "";
+  if (doc.type === "text") return doc.body || "";
+  return (doc.pages || []).map((page) => [page.title, page.sourceText, ...(page.items || []).filter((item) => item.type === "text").map((item) => item.text)].filter(Boolean).join("\n")).join("\n\n").replace(/\(no searchable text\)/g, "").trim();
+}
+function studySentences(text) {
+  return text.split(/\n+|(?<=[.!?])\s+/).map((part) => part.replace(/^\s*(?:#+\s*|[-*]\s*|\d+[.)]\s*)/, "").trim()).filter((part) => part.length >= 18 && /[a-z\d]/i.test(part));
+}
+function rankStudySentences(text) {
+  const sentences = studySentences(text);
+  const frequency = new Map();
+  for (const word of text.toLocaleLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || []) if (!STUDY_STOP_WORDS.has(word)) frequency.set(word, (frequency.get(word) || 0) + 1);
+  return sentences.map((sentence, index) => {
+    const words = sentence.toLocaleLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || [];
+    const density = words.reduce((sum, word) => sum + Math.log1p(frequency.get(word) || 0), 0) / Math.max(1, words.length);
+    const lengthFit = sentence.length >= 45 && sentence.length <= 220 ? 1.2 : .5;
+    return { sentence, index, score: density + lengthFit + (index === 0 ? .6 : 0) };
+  }).sort((a, b) => b.score - a.score);
+}
+function createLocalStudyResult(action) {
+  const doc = activeDoc();
+  const text = noteTextForStudy(doc);
+  if (!text) return "No searchable text is saved in this item yet. Add a text box, type in the text file, or run optional OCR on the page first.";
+  const ranked = rankStudySentences(text);
+  const top = ranked.slice(0, action === "summary" ? 4 : 6).sort((a, b) => a.index - b.index);
+  if (action === "summary") return `LOCAL SUMMARY\n\n${top.map((entry) => `• ${entry.sentence}`).join("\n\n")}`;
+  if (action === "key-points") return `KEY POINTS\n\n${top.map((entry) => `• ${entry.sentence}`).join("\n")}`;
+  if (action === "outline") {
+    const headings = text.split(/\n+/).map((line) => line.trim()).filter((line) => /^#{1,6}\s+/.test(line)).map((line) => line.replace(/^#{1,6}\s+/, ""));
+    return `OUTLINE\n\n${headings.length ? headings.map((heading) => `• ${heading}`).join("\n") : top.map(({ sentence }) => `• ${sentence.split(/[,;:—.!?]/)[0].slice(0, 72)}\n  ◦ ${sentence}`).join("\n")}`;
+  }
+  if (action === "action-items") {
+    const actions = studySentences(text).filter((sentence) => /\b(todo|to do|action item|must|need to|should|next step|follow up|complete|submit|review|schedule|create|send|call|email|prepare|finish|update|check|remember)\b/i.test(sentence));
+    return `ACTION ITEMS\n\n${actions.length ? actions.map((sentence) => `☐ ${sentence}`).join("\n") : "No likely action items found. You can add tasks manually, then run this again."}`;
+  }
+  return "";
+}
+function updateStudyCardCount() {
+  const cards = activeDoc()?.studyCards || [];
+  const due = cards.filter((card) => !card.dueAt || Date.parse(card.dueAt) <= Date.now()).length;
+  els.studyCardCount.textContent = cards.length ? `${cards.length} saved · ${due} due` : "No saved flashcards";
+}
+function makeStudyCards() {
+  els.insertStudyResult.disabled = true;
+  const doc = activeDoc(); const text = noteTextForStudy(doc);
+  if (!doc || !text) { els.studyOutput.textContent = "Add searchable text to this item before creating flashcards."; return; }
+  const sentences = studySentences(text);
+  const cards = [];
+  for (const sentence of sentences) {
+    const definition = sentence.match(/^(.{2,70}?)\s+(?:is|are|means|refers to|describes|consists of|is called|:|—)\s+(.{12,})$/i);
+    if (definition) {
+      cards.push({ id: createId(), question: `What is ${definition[1].trim()}?`, answer: definition[2].trim() });
+    } else {
+      const terms = sentence.match(/[\p{L}][\p{L}\p{N}-]{4,}/gu) || [];
+      const term = terms.find((word) => !STUDY_STOP_WORDS.has(word.toLocaleLowerCase()));
+      if (!term) continue;
+      cards.push({ id: createId(), question: `Complete the key idea: ${sentence.replace(term, "_____")}`, answer: `${term} — ${sentence}`, intervalDays: 0, dueAt: new Date().toISOString() });
+    }
+    if (cards.length >= 12) break;
+  }
+  doc.studyCards = cards.map((card) => ({ intervalDays: 0, dueAt: new Date().toISOString(), ...card }));
+  queueSave(); updateStudyCardCount();
+  currentStudyResult = `FLASHCARDS SAVED\n\nCreated ${cards.length} cards on this device/account from the note text. They are editable by changing the source note and generating again. Use Review due cards to practise.`;
+  els.studyOutput.textContent = cards.length ? currentStudyResult : "I couldn't find complete sentences suitable for cards. Add a definition or a few full-sentence notes, then try again.";
+}
+function openStudyTools() {
+  const doc = activeDoc();
+  if (!doc) return;
+  currentStudyResult = "";
+  els.studySourceLabel.textContent = `${doc.title} · local tools run without an AI service`;
+  els.studyOutput.textContent = noteTextForStudy(doc) ? "Choose a tool to create a local draft from this note’s text. Results stay in your workspace and can be edited." : "This page has no searchable text yet. Drawing, PDF viewing, editing, export, and search work independently; add typed text or use optional OCR to make this content available to text study tools.";
+  els.insertStudyResult.disabled = true;
+  updateStudyCardCount();
+  if (!els.studyToolsDialog.open) els.studyToolsDialog.showModal();
+}
+function showStudyCard() {
+  const doc = activeDoc();
+  const cards = (doc?.studyCards || []).filter((card) => !card.dueAt || Date.parse(card.dueAt) <= Date.now());
+  if (!cards.length) { activeStudyCardId = null; studyCardRevealed = false; els.studyOutput.textContent = "You’re caught up. Create flashcards from text in this note or come back when cards are due."; updateStudyCardCount(); return; }
+  const card = cards[0]; activeStudyCardId = card.id; studyCardRevealed = false;
+  const box = document.createElement("div"); box.className = "study-flashcard";
+  const counter = document.createElement("span"); counter.className = "eyebrow"; counter.textContent = `${cards.length} DUE`;
+  const question = document.createElement("p"); question.textContent = card.question;
+  const controls = document.createElement("div"); controls.className = "study-card-controls";
+  const reveal = document.createElement("button"); reveal.textContent = "Reveal answer"; reveal.addEventListener("click", () => { studyCardRevealed = true; answer.textContent = card.answer; reveal.hidden = true; ratings.hidden = false; });
+  const answer = document.createElement("p"); answer.className = "study-card-answer"; answer.hidden = true;
+  const ratings = document.createElement("div"); ratings.className = "study-card-ratings"; ratings.hidden = true;
+  for (const [label, days] of [["Again", 0], ["Good", Math.max(1, (card.intervalDays || 0) ? card.intervalDays * 2 : 1)], ["Easy", Math.max(3, (card.intervalDays || 0) ? card.intervalDays * 3 : 3)]]) {
+    const button = document.createElement("button"); button.textContent = label; button.addEventListener("click", () => {
+      const stored = doc.studyCards.find((entry) => entry.id === card.id); if (!stored) return;
+      stored.intervalDays = days; stored.dueAt = new Date(Date.now() + (days ? days * 86400000 : 60000)).toISOString();
+      queueSave(); updateStudyCardCount(); showStudyCard();
+    }); ratings.append(button);
+  }
+  controls.append(reveal, ratings); box.append(counter, question, answer, controls); els.studyOutput.replaceChildren(box);
 }
 
 function replaceEditorSelection(docId, range, text) {
@@ -1359,7 +1461,7 @@ async function askAi(question, mode = "chat", options = {}) {
     const text = String(result?.content?.text ?? result?.text ?? result?.choices?.[0]?.message?.content ?? "No response text was returned.");
     const actions = [];
     if (mode !== "ocr" && text.trim()) {
-      actions.push({ label: doc.type === "text" ? "Add draft to note" : "Add draft to page", primary: true, run: () => addAiDraft(targetDocId, targetPageId, text, options.heading || "AI note") });
+      actions.push({ label: doc.type === "text" ? "Add draft to note" : "Add draft to page", primary: true, run: () => addNoteDraft(targetDocId, targetPageId, text, options.heading || "AI note") });
       if (options.selectionRange) actions.push({ label: "Replace selected text", run: () => replaceEditorSelection(targetDocId, options.selectionRange, text.trim()) });
     }
     appendAiMessage("assistant", text, actions);
@@ -1381,13 +1483,11 @@ async function askAi(question, mode = "chat", options = {}) {
 
 async function analyzeText() {
   const doc = activeDoc();
-  if (!doc || !anna) { toast("Text insights need to run inside Anna."); return; }
-  const toolId = window.__ANNA_TOOL_IDS__?.["notes-core"] || "tool-dev-robustnotes-anna";
-  try {
-    const result = await anna.tools.invoke({ tool_id: toolId, method: "analyze_note", args: { text: doc.body.slice(0, 12000) } });
-    const data = result?.data ?? result;
-    toast(`${data.words} words · ~${data.reading_minutes} min · ${data.headings.length} headings`);
-  } catch (error) { toast(`Text analysis failed: ${error?.message || "tool unavailable"}`); }
+  if (!doc) return;
+  const text = noteTextForStudy(doc);
+  const words = text.match(/[\p{L}\p{N}]+(?:['’.-][\p{L}\p{N}]+)*/gu) || [];
+  const headings = text.split(/\r?\n/).filter((line) => /^\s*#{1,6}\s+/.test(line)).length;
+  toast(`${words.length} words · ~${Math.max(1, Math.ceil(words.length / 220))} min read · ${headings} Markdown headings · computed locally`);
 }
 
 function startVoiceInput() {
@@ -1416,7 +1516,22 @@ els.openPdf.addEventListener("click", () => void openCurrentPdf());
 els.clearPage.addEventListener("click", clearPage);
 els.undo.addEventListener("click", undo); els.redo.addEventListener("click", redo);
 els.exportPage.addEventListener("click", exportPage); els.printNotebook.addEventListener("click", printNotebook);
-els.studyCards.addEventListener("click", () => { showAi(); void askAi("", "cards", { heading: "Study cards" }); });
+els.studyTools.addEventListener("click", openStudyTools);
+els.closeStudyTools.addEventListener("click", () => els.studyToolsDialog.close());
+document.querySelectorAll("[data-local-study]").forEach((button) => button.addEventListener("click", () => {
+  const action = button.dataset.localStudy;
+  currentStudyResult = "";
+  if (action === "create-cards") { makeStudyCards(); return; }
+  if (action === "review-cards") { els.insertStudyResult.disabled = true; showStudyCard(); return; }
+  currentStudyResult = createLocalStudyResult(action);
+  els.studyOutput.textContent = currentStudyResult;
+  els.insertStudyResult.disabled = !noteTextForStudy() || currentStudyResult.startsWith("No searchable text");
+}));
+els.insertStudyResult.addEventListener("click", () => {
+  if (!currentStudyResult || !activeDoc()) return;
+  addNoteDraft(activeDocId, activePageId, currentStudyResult, "Local study draft");
+  els.studyToolsDialog.close();
+});
 els.analyzeText.addEventListener("click", () => void analyzeText());
 document.querySelectorAll("[data-ai-action]").forEach((button) => {
   if (button.dataset.aiAction === "polish") button.addEventListener("mousedown", (event) => event.preventDefault());
@@ -1449,7 +1564,6 @@ els.sendAi.addEventListener("click", () => { const text = els.aiInput.value.trim
 els.aiInput.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); els.sendAi.click(); } });
 els.voiceInput.addEventListener("click", startVoiceInput);
 els.ocr.addEventListener("click", () => { if (confirm("Handwriting OCR sends a snapshot of this page to Anna’s selected AI model. Continue?")) void askAi("", "ocr"); });
-document.getElementById("print-notebook").addEventListener("contextmenu", (event) => { event.preventDefault(); void askAi("", "cards"); });
 document.addEventListener("keydown", (event) => {
   const editingText = event.target instanceof HTMLElement && event.target.matches("input,textarea,[contenteditable=true]");
   if (editingText && ((event.ctrlKey || event.metaKey) && ["z", "y"].includes(event.key.toLowerCase()))) return;
