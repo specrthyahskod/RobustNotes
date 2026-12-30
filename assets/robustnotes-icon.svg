@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <linearGradient id="rnBg" x1="40" y1="30" x2="472" y2="482" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#141C2B"/>
+      <stop offset="100%" stop-color="#090D14"/>
+    </linearGradient>
+    <linearGradient id="rnGrad" x1="48" y1="48" x2="464" y2="464" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5DF0FF"/>
+      <stop offset="52%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#A78BFA"/>
+    </linearGradient>
+    <filter id="rnIconGlow" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="10" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Crisp floating dark-glass squircle with gradient rim (transparent outside) -->
+  <rect x="32" y="32" width="448" height="448" rx="116" fill="url(#rnBg)" stroke="url(#rnGrad)" stroke-width="10"/>
+
+  <!-- Geometric open smart-board notebook -->
+  <path d="M116 196 C156 164, 214 164, 256 204 L256 376 C214 342, 156 342, 116 368 Z"
+        fill="#0F172A" stroke="url(#rnGrad)" stroke-width="13" stroke-linejoin="round"/>
+  <path d="M396 196 C356 164, 298 164, 256 204 L256 376 C298 342, 356 342, 396 368 Z"
+        fill="#131D30" stroke="url(#rnGrad)" stroke-width="13" stroke-linejoin="round"/>
+
+  <!-- Clean chalk lines on left page -->
+  <line x1="152" y1="238" x2="218" y2="242" stroke="#F8FAFC" stroke-width="10" stroke-linecap="round"/>
+  <line x1="152" y1="280" x2="206" y2="283" stroke="#94A3B8" stroke-width="9" stroke-linecap="round"/>
+  <line x1="152" y1="318" x2="192" y2="320" stroke="#64748B" stroke-width="9" stroke-linecap="round"/>
+
+  <!-- Orbital atom/STEM mark on right page -->
+  <ellipse cx="328" cy="272" rx="40" ry="16" transform="rotate(-24 328 272)" stroke="#5DF0FF" stroke-width="7"/>
+  <circle cx="328" cy="272" r="9" fill="#F8FAFC"/>
+
+  <!-- Tapered precision Apple Pencil / fountain stylus nib touching the spine -->
+  <path d="M256 210 L282 142 L352 64 C364 51, 386 64, 376 79 L310 162 Z" fill="url(#rnGrad)" filter="url(#rnIconGlow)"/>
+  <line x1="264" y1="198" x2="298" y2="156" stroke="#090D14" stroke-width="5" stroke-linecap="round"/>
+  <circle cx="306" cy="146" r="6" fill="#090D14"/>
+
+  <!-- Sparkle accent -->
+  <path d="M412 86 L419 112 L445 119 L419 126 L412 152 L405 126 L379 119 L405 112 Z" fill="#5DF0FF" filter="url(#rnIconGlow)"/>
+</svg>
