@@ -34,12 +34,59 @@ from typing import Any, Optional, Sequence, TypedDict, cast
 from urllib.parse import urlencode, urlparse
 
 
-APP_VERSION = "0.8.0"
+APP_VERSION = "0.8.1"
 UPDATE_REPOSITORY = "specrthyahskod/RobustNotes"
 
 
 _ACTIVE_BACKGROUND_WORKERS: set[Any] = set()
 _ACTIVE_BACKGROUND_WORKERS_LOCK = threading.Lock()
+
+
+def safe_math_eval(expression: str, namespace: dict[str, Any]) -> Any:
+    """Strictly evaluate a math expression using an AST whitelist (no eval() RCE)."""
+    text = (expression or "").strip()
+    if not text:
+        raise ValueError("Expression cannot be empty.")
+    if len(text) > 240:
+        raise ValueError("Expression is too long.")
+    tree = ast.parse(text, mode="eval")
+    allowed_binops = {
+        ast.Add: lambda a, b: a + b,
+        ast.Sub: lambda a, b: a - b,
+        ast.Mult: lambda a, b: a * b,
+        ast.Div: lambda a, b: a / b,
+        ast.Pow: lambda a, b: a ** b,
+        ast.Mod: lambda a, b: a % b,
+    }
+    allowed_unops = {
+        ast.UAdd: lambda a: +a,
+        ast.USub: lambda a: -a,
+    }
+
+    def _eval_node(node: ast.AST) -> Any:
+        if isinstance(node, ast.Expression):
+            return _eval_node(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float, complex)):
+            return node.value
+        if isinstance(node, ast.Name):
+            if node.id in namespace:
+                return namespace[node.id]
+            raise ValueError(f"Unsupported identifier: {node.id}")
+        if isinstance(node, ast.BinOp) and type(node.op) in allowed_binops:
+            return allowed_binops[type(node.op)](_eval_node(node.left), _eval_node(node.right))
+        if isinstance(node, ast.UnaryOp) and type(node.op) in allowed_unops:
+            return allowed_unops[type(node.op)](_eval_node(node.operand))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            func = namespace.get(node.func.id)
+            if not callable(func) or node.keywords:
+                raise ValueError(f"Unsupported function call: {node.func.id}")
+            args = [_eval_node(arg) for arg in node.args]
+            return func(*args)
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return [_eval_node(elt) for elt in node.elts]
+        raise ValueError(f"Disallowed expression syntax: {type(node).__name__}")
+
+    return _eval_node(tree)
 
 
 def retain_background_worker(worker: QThread) -> None:
@@ -201,6 +248,7 @@ def restore_workspace_archive(archive: zipfile.ZipFile, destination: Path) -> No
 from PySide6.QtCore import Qt, QEvent, QPointF, QRectF, QSize, QSizeF, QMarginsF, Signal, QTimer, QBuffer, QIODevice, QThread, QSettings, QStandardPaths, QUrl
 from PySide6.QtGui import (
     QColor,
+    QCursor,
     QIcon,
     QKeySequence,
     QPainter,
@@ -2537,7 +2585,7 @@ class LatexEditorDialog(QDialog):
                 "expand": sp.expand, "factor": sp.factor, "limit": sp.limit,
                 "solve": sp.solve, "Matrix": sp.Matrix, "Rational": sp.Rational,
             }
-            result = eval(expr_text, {"__builtins__": {}}, safe_ns)  # noqa: S307
+            result = safe_math_eval(expr_text, safe_ns)
             simplified = sp.simplify(result)
             latex_out = sp.latex(simplified)
             self.input_edit.setPlainText(latex_out)
@@ -3014,7 +3062,7 @@ class FunctionPlotterDialog(QDialog):
             if not exprs:
                 raise ValueError("Enter at least one function of x.")
             for i, expr in enumerate(exprs):
-                ys = eval(expr, {"__builtins__": {}}, safe_ns)  # noqa: S307
+                ys = safe_math_eval(expr, safe_ns)
                 ax.plot(xs, ys, color=palette[i % len(palette)], linewidth=2.4, label=f"y = {expr}")
             ax.axhline(0, color="#64748B", linewidth=1.1)
             ax.axvline(0, color="#64748B", linewidth=1.1)
@@ -3307,6 +3355,92 @@ class SmoothCanvasView(QGraphicsView):
 
     def zoom_by(self, factor: float) -> None:
         self.set_zoom(self.transform().m11() * factor)
+
+    def update_tool_cursor(self) -> None:
+        """Render crisp iPad-hover-style dynamic cursors matched to the active tool & ink."""
+        vp = self.viewport()
+        if vp is None:
+            return
+        if self.space_pressed:
+            vp.setCursor(Qt.CursorShape.OpenHandCursor)
+            return
+        mode = self.current_mode
+        if mode in ("LINE", "SHAPE", "LASSO", "RULER", "COMPASS"):
+            vp.setCursor(Qt.CursorShape.CrossCursor)
+            return
+        if mode == "TEXT":
+            vp.setCursor(Qt.CursorShape.IBeamCursor)
+            return
+
+        zoom = max(0.35, min(2.5, self.current_zoom))
+        if mode == "ERASER":
+            dia = max(14, min(58, round(self.eraser_radius * 2 * zoom)))
+            canvas_size = dia + 6
+            pm = QPixmap(canvas_size, canvas_size)
+            pm.fill(Qt.GlobalColor.transparent)
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            c = canvas_size / 2.0
+            p.setPen(QPen(QColor("#FFFFFF"), 1.6, Qt.PenStyle.DashLine))
+            p.setBrush(QColor(255, 255, 255, 22))
+            p.drawEllipse(QPointF(c, c), dia / 2.0, dia / 2.0)
+            p.end()
+            vp.setCursor(QCursor(pm, canvas_size // 2, canvas_size // 2))
+            return
+
+        if mode == "HIGHLIGHTER":
+            dia = max(14, min(46, round(self.highlighter_width * zoom)))
+            canvas_size = dia + 6
+            pm = QPixmap(canvas_size, canvas_size)
+            pm.fill(Qt.GlobalColor.transparent)
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            col = QColor(self.pen_color)
+            col.setAlpha(110)
+            c = canvas_size / 2.0
+            p.setPen(QPen(QColor(255, 255, 255, 160), 1.0))
+            p.setBrush(col)
+            p.drawEllipse(QPointF(c, c), dia / 2.0, dia / 2.0)
+            p.end()
+            vp.setCursor(QCursor(pm, canvas_size // 2, canvas_size // 2))
+            return
+
+        if mode == "LASER":
+            canvas_size = 24
+            pm = QPixmap(canvas_size, canvas_size)
+            pm.fill(Qt.GlobalColor.transparent)
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            c = canvas_size / 2.0
+            glow = QColor(self.pen_color)
+            glow.setAlpha(95)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(glow)
+            p.drawEllipse(QPointF(c, c), 9.0, 9.0)
+            p.setBrush(QColor("#FFFFFF"))
+            p.drawEllipse(QPointF(c, c), 3.0, 3.0)
+            p.end()
+            vp.setCursor(QCursor(pm, canvas_size // 2, canvas_size // 2))
+            return
+
+        # PEN / PENCIL: crisp true-size precision ring + center nib dot
+        dia = max(8, min(28, round(max(2.0, self.pen_width) * zoom) + 5))
+        canvas_size = max(16, dia + 6)
+        pm = QPixmap(canvas_size, canvas_size)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        c = canvas_size / 2.0
+        col = QColor(self.pen_color)
+        # Subtle outer halo so dark ink remains visible on pitch-black slides
+        p.setPen(QPen(QColor(255, 255, 255, 165), 1.2))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QPointF(c, c), dia / 2.0, dia / 2.0)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(col)
+        p.drawEllipse(QPointF(c, c), max(1.8, min(3.2, self.pen_width * 0.45)), max(1.8, min(3.2, self.pen_width * 0.45)))
+        p.end()
+        vp.setCursor(QCursor(pm, canvas_size // 2, canvas_size // 2))
 
     def make_pen(self) -> QPen:
         if self.current_mode == "LASER":
@@ -6156,6 +6290,7 @@ class NotebookWindow(QMainWindow):
         elif mode_id == "SHAPE":
             self.shape_inspector.size_slider.setValue(max(1, min(20, round(self.canvas.pen_width))))
             self.shape_inspector.show()
+        self.canvas.update_tool_cursor()
         self._reposition_zoom_hud()
 
     def set_pen_style(self, style: str) -> None:
@@ -6177,6 +6312,7 @@ class NotebookWindow(QMainWindow):
         self.canvas.eraser_radius = float(max(8, min(48, value)))
         if hasattr(self, "eraser_value_label") and self.eraser_value_label is not None:
             self.eraser_value_label.setText(f"{value} px")
+        self.canvas.update_tool_cursor()
 
     def set_pen_width(self, width: float) -> None:
         if self.canvas.current_mode == "HIGHLIGHTER":
@@ -6192,6 +6328,7 @@ class NotebookWindow(QMainWindow):
 
     def on_size_changed(self, value: int) -> None:
         self.set_pen_width(float(value))
+        self.canvas.update_tool_cursor()
 
     def set_lasso_submode(self, submode: str) -> None:
         self.canvas.lasso_submode = submode
@@ -6220,6 +6357,7 @@ class NotebookWindow(QMainWindow):
                 if isinstance(item, CanvasTextItem):
                     item.set_foreground_color(color)
         self.rebuild_swatches()
+        self.canvas.update_tool_cursor()
         self.update_status()
 
     def open_color_dialog(self) -> None:
@@ -8127,10 +8265,30 @@ class WorkspaceWindow(QMainWindow):
         form.addSpacing(18)
         self.name_input = QLineEdit()
         self.name_input.setPlaceholderText("Username")
+        self.name_input.returnPressed.connect(lambda: self.password_input.setFocus())
+        self.name_input.textChanged.connect(lambda: self.auth_error.clear())
         form.addWidget(self.name_input)
         self.password_input = QLineEdit()
         self.password_input.setPlaceholderText("Password")
         self.password_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.password_input.returnPressed.connect(
+            lambda: self.confirm_input.setFocus() if self.auth_mode == "signup" else self.submit_auth()
+        )
+        self.password_input.textChanged.connect(lambda: self.auth_error.clear())
+        toggle_pw = self.password_input.addAction(
+            self.password_input.style().standardIcon(self.style().StandardPixmap.SP_DialogYesButton)
+            if False else QIcon(),
+            QLineEdit.ActionPosition.TrailingPosition,
+        )
+        toggle_pw.setText("Show")
+        toggle_pw.setToolTip("Show or hide password")
+        def _toggle_password_visibility() -> None:
+            hidden = self.password_input.echoMode() == QLineEdit.EchoMode.Password
+            new_mode = QLineEdit.EchoMode.Normal if hidden else QLineEdit.EchoMode.Password
+            self.password_input.setEchoMode(new_mode)
+            self.confirm_input.setEchoMode(new_mode)
+            toggle_pw.setText("Hide" if hidden else "Show")
+        toggle_pw.triggered.connect(_toggle_password_visibility)
         form.addWidget(self.password_input)
         self.remember_login_checkbox = QCheckBox("Keep me signed in on this Windows account")
         self.remember_login_checkbox.setChecked(sys.platform == "win32")
@@ -8139,6 +8297,8 @@ class WorkspaceWindow(QMainWindow):
         self.confirm_input = QLineEdit()
         self.confirm_input.setPlaceholderText("Confirm password")
         self.confirm_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.confirm_input.returnPressed.connect(self.submit_auth)
+        self.confirm_input.textChanged.connect(lambda: self.auth_error.clear())
         form.addWidget(self.confirm_input)
         self.auth_error = QLabel("")
         self.auth_error.setWordWrap(True)
@@ -9277,6 +9437,8 @@ class WorkspaceWindow(QMainWindow):
             on_back_to_workspace=self.return_to_dashboard,
             parent=self.document_stack,
         )
+        # Clear QMainWindow's top-level Window flag so Windows never opens a separate OS window behind the app!
+        window.setWindowFlags(Qt.WindowType.Widget)
         window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.document_stack.addWidget(window)
         self.open_windows.append(window)
@@ -9300,16 +9462,18 @@ class WorkspaceWindow(QMainWindow):
         except OSError as error:
             QMessageBox.warning(self, "Could not create file", f"The text file could not be opened.\n\n{error}")
             return
-        for existing in self.open_windows:
+        for existing in list(self.open_windows):
             if isinstance(existing, TextFileWindow) and existing.path == path:
                 self.show_document(existing, existing.path.name)
                 return
+        self._dispose_all_editor_windows()
         window = TextFileWindow(path, self.refresh_documents, parent=self.document_stack)
+        # Clear QMainWindow's top-level Window flag so Windows never opens a separate OS window behind the app!
+        window.setWindowFlags(Qt.WindowType.Widget)
         window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.document_stack.addWidget(window)
         self.open_windows.append(window)
         window.destroyed.connect(lambda: self.release_window(window))
-        window.show()
         self.show_document(window, window.path.name)
         self.refresh_documents()
 
