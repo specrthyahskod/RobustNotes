@@ -4,6 +4,7 @@ import math
 import ast
 import base64
 import ctypes
+import gc
 import hashlib
 import hmac
 import os
@@ -33,7 +34,7 @@ from typing import Any, Optional, Sequence, TypedDict, cast
 from urllib.parse import urlencode, urlparse
 
 
-APP_VERSION = "0.7.1"
+APP_VERSION = "0.8.0"
 UPDATE_REPOSITORY = "specrthyahskod/RobustNotes"
 
 
@@ -255,6 +256,7 @@ from PySide6.QtWidgets import (
     QSlider,
     QSpinBox,
     QStackedWidget,
+    QSystemTrayIcon,
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -4378,6 +4380,14 @@ class NotebookWindow(QMainWindow):
         self.pages_toggle_btn.toggled.connect(self.toggle_pages_sidebar)
         top.addWidget(self.pages_toggle_btn)
 
+        quick_add_slide_btn = QPushButton("+ Slide")
+        quick_add_slide_btn.setObjectName("HeaderTogglePill")
+        quick_add_slide_btn.setFixedHeight(28)
+        quick_add_slide_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        quick_add_slide_btn.setToolTip("Add a new pitch-black slide  ·  Ctrl+N")
+        quick_add_slide_btn.clicked.connect(lambda: self.add_new_page("Black slide"))
+        top.addWidget(quick_add_slide_btn)
+
         self.notebook_title_label = QLabel(self.document_title)
         self.notebook_title_label.setObjectName("NotebookTitleLabel")
         self.notebook_title_label.setMaximumWidth(360)
@@ -4452,12 +4462,12 @@ class NotebookWindow(QMainWindow):
         return bar
 
     def build_floating_dock(self) -> QWidget:
-        """macOS Sequoia-inspired floating frosted glass dock centered at bottom."""
+        """Sleek Goodnotes-style floating tool dock centered above the taskbar."""
         dock = QWidget(self.canvas)
         dock.setObjectName("SequoiaDock")
         dock_layout = QHBoxLayout(dock)
-        dock_layout.setContentsMargins(10, 7, 10, 7)
-        dock_layout.setSpacing(4)
+        dock_layout.setContentsMargins(12, 6, 12, 6)
+        dock_layout.setSpacing(3)
 
         tools = [
             ("PEN", "Pen", "P"),
@@ -4475,9 +4485,9 @@ class NotebookWindow(QMainWindow):
             button = QPushButton()
             button.setObjectName("DockToolButton")
             button.setCheckable(mode != "IMAGE")
-            button.setFixedSize(38, 38)
+            button.setFixedSize(44, 44)
             button.setIcon(self.make_tool_icon(mode))
-            button.setIconSize(QSize(21, 21))
+            button.setIconSize(QSize(25, 25))
             button.setAccessibleName(label)
             tip = f"{label}  ·  {shortcut}" if shortcut else label
             button.setToolTip(tip)
@@ -4493,26 +4503,28 @@ class NotebookWindow(QMainWindow):
 
         sep1 = QWidget()
         sep1.setObjectName("DockSeparator")
-        sep1.setFixedSize(1, 26)
-        dock_layout.addSpacing(4)
+        sep1.setFixedSize(1, 28)
+        dock_layout.addSpacing(5)
         dock_layout.addWidget(sep1)
-        dock_layout.addSpacing(4)
+        dock_layout.addSpacing(5)
 
-        # Scientific / STEM tools right in the Sequoia dock
+        # Scientific / STEM tools in the dock with custom vector icons
         self.latex_top_btn = QPushButton()
         self.latex_top_btn.setObjectName("DockStemButton")
-        self.latex_top_btn.setFixedSize(38, 38)
+        self.latex_top_btn.setFixedSize(44, 44)
         self.latex_top_btn.setIcon(self.make_tool_icon("LATEX", "#48DDF0"))
-        self.latex_top_btn.setIconSize(QSize(21, 21))
+        self.latex_top_btn.setIconSize(QSize(25, 25))
         self.latex_top_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.latex_top_btn.setToolTip("LaTeX Formula Studio  ·  M or Ctrl+L")
         self.latex_top_btn.clicked.connect(self.open_latex_editor)
         dock_layout.addWidget(self.latex_top_btn)
         self.tool_buttons["LATEX"] = self.latex_top_btn
 
-        self.stem_tools_btn = QPushButton("⚗")
+        self.stem_tools_btn = QPushButton()
         self.stem_tools_btn.setObjectName("DockStemButton")
-        self.stem_tools_btn.setFixedSize(38, 38)
+        self.stem_tools_btn.setFixedSize(44, 44)
+        self.stem_tools_btn.setIcon(self.make_tool_icon("STEM", "#5CE69A"))
+        self.stem_tools_btn.setIconSize(QSize(24, 24))
         self.stem_tools_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.stem_tools_btn.setToolTip("STEM Tools: Periodic Table, Graph Plotter, Constants, Calculator, Ruler, Compass")
         self.stem_tools_btn.clicked.connect(self.show_stem_tools_menu)
@@ -4520,10 +4532,10 @@ class NotebookWindow(QMainWindow):
 
         sep2 = QWidget()
         sep2.setObjectName("DockSeparator")
-        sep2.setFixedSize(1, 26)
-        dock_layout.addSpacing(4)
+        sep2.setFixedSize(1, 28)
+        dock_layout.addSpacing(5)
         dock_layout.addWidget(sep2)
-        dock_layout.addSpacing(4)
+        dock_layout.addSpacing(5)
 
         self.swatch_container = QWidget()
         self.swatch_container.setStyleSheet("background: transparent;")
@@ -4543,9 +4555,9 @@ class NotebookWindow(QMainWindow):
         dock_layout.addWidget(self.custom_color_btn)
 
         shadow = QGraphicsDropShadowEffect(dock)
-        shadow.setBlurRadius(28)
+        shadow.setBlurRadius(32)
         shadow.setOffset(0, 6)
-        shadow.setColor(QColor(0, 0, 0, 165))
+        shadow.setColor(QColor(0, 0, 0, 195))
         dock.setGraphicsEffect(shadow)
         return dock
 
@@ -4556,95 +4568,147 @@ class NotebookWindow(QMainWindow):
         pixmap.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        pen = QPen(QColor(color), 5.0, Qt.PenStyle.SolidLine,
+        main = QColor(color)
+        soft = QColor(main)
+        soft.setAlpha(68)
+        pen = QPen(main, 3.8, Qt.PenStyle.SolidLine,
                    Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
 
         if mode == "PEN":
-            path = QPainterPath(QPointF(16, 43))
-            path.lineTo(39, 20)
-            path.lineTo(45, 26)
-            path.lineTo(22, 49)
-            painter.drawPath(path)
-            painter.drawLine(QPointF(16, 43), QPointF(12, 52))
-            painter.drawLine(QPointF(12, 52), QPointF(22, 49))
-            painter.drawLine(QPointF(36, 17), QPointF(42, 11))
-            painter.drawLine(QPointF(45, 20), QPointF(51, 14))
+            # Goodnotes-style sleek angled fountain pen nib
+            nib = QPainterPath(QPointF(15, 50))
+            nib.lineTo(25, 29)
+            nib.lineTo(43, 11)
+            nib.quadTo(53, 11, 53, 21)
+            nib.lineTo(35, 39)
+            nib.closeSubpath()
+            painter.setBrush(soft)
+            painter.drawPath(nib)
+            painter.drawLine(QPointF(15, 50), QPointF(30, 35))
+            painter.setBrush(main)
+            painter.drawEllipse(QPointF(32, 32), 3.0, 3.0)
         elif mode == "PENCIL":
-            path = QPainterPath(QPointF(15, 44))
-            path.lineTo(42, 17)
-            path.lineTo(48, 23)
-            path.lineTo(21, 50)
-            path.closeSubpath()
-            painter.drawPath(path)
-            painter.drawLine(QPointF(15, 44), QPointF(11, 53))
-            painter.drawLine(QPointF(11, 53), QPointF(21, 50))
-            painter.drawLine(QPointF(37, 22), QPointF(43, 28))
-        elif mode == "HIGHLIGHTER":
+            # Crisp hexagonal graphite pencil with wood cone & dark lead tip
             painter.save()
             painter.translate(32, 32)
             painter.rotate(-45)
-            painter.drawRoundedRect(QRectF(-10, -22, 20, 40), 4, 4)
-            painter.drawLine(QPointF(-10, 8), QPointF(10, 8))
-            painter.drawLine(QPointF(-6, 18), QPointF(6, 18))
+            painter.setBrush(QColor(255, 224, 102, 75))
+            painter.drawRoundedRect(QRectF(-20, -7, 36, 14), 3, 3)
+            painter.drawLine(QPointF(-20, -7), QPointF(-30, 0))
+            painter.drawLine(QPointF(-20, 7), QPointF(-30, 0))
+            painter.setBrush(main)
+            tip = QPolygonF([QPointF(-25, -3.5), QPointF(-30, 0), QPointF(-25, 3.5)])
+            painter.drawPolygon(tip)
+            painter.drawLine(QPointF(10, -7), QPointF(10, 7))
+            painter.restore()
+        elif mode == "HIGHLIGHTER":
+            # Bold chisel marker + glowing highlight swath underneath
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(255, 224, 102, 115))
+            painter.drawRoundedRect(QRectF(10, 47, 44, 9), 4, 4)
+            painter.setPen(pen)
+            painter.save()
+            painter.translate(30, 29)
+            painter.rotate(-42)
+            painter.setBrush(soft)
+            painter.drawRoundedRect(QRectF(-9, -20, 18, 32), 4, 4)
+            painter.drawPolygon(QPolygonF([QPointF(-6, 12), QPointF(6, 12), QPointF(4, 21), QPointF(-8, 18)]))
             painter.restore()
         elif mode == "LASER":
-            painter.setBrush(QColor(color))
-            painter.drawEllipse(QPointF(32, 32), 12, 12)
+            # Glowing concentric laser dot + crisp optical rays
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(255, 107, 129, 95))
+            painter.drawEllipse(QPointF(32, 32), 20, 20)
+            painter.setBrush(QColor("#FF6B81"))
+            painter.drawEllipse(QPointF(32, 32), 9, 9)
+            painter.setPen(QPen(main, 3.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawEllipse(QPointF(32, 32), 22, 22)
-            painter.drawLine(QPointF(32, 5), QPointF(32, 10))
-            painter.drawLine(QPointF(32, 54), QPointF(32, 59))
-            painter.drawLine(QPointF(5, 32), QPointF(10, 32))
-            painter.drawLine(QPointF(54, 32), QPointF(59, 32))
+            painter.drawEllipse(QPointF(32, 32), 18, 18)
+            for p1, p2 in [((32, 5), (32, 11)), ((32, 53), (32, 59)), ((5, 32), (11, 32)), ((53, 32), (59, 32))]:
+                painter.drawLine(QPointF(*p1), QPointF(*p2))
         elif mode == "ERASER":
-            polygon = QPolygonF([
-                QPointF(13, 37), QPointF(31, 17), QPointF(49, 33),
-                QPointF(34, 50), QPointF(23, 50),
-            ])
-            painter.drawPolygon(polygon)
-            painter.drawLine(QPointF(24, 26), QPointF(41, 42))
-            painter.drawLine(QPointF(21, 51), QPointF(50, 51))
+            # Dual-tone slanted Goodnotes block eraser with sleeve
+            painter.save()
+            painter.translate(32, 33)
+            painter.rotate(-38)
+            painter.setBrush(QColor(255, 107, 129, 95))
+            painter.drawRoundedRect(QRectF(-22, -12, 24, 24), 5, 5)
+            painter.setBrush(soft)
+            painter.drawRoundedRect(QRectF(-2, -12, 24, 24), 4, 4)
+            painter.drawLine(QPointF(-2, -12), QPointF(-2, 12))
+            painter.restore()
+            painter.drawLine(QPointF(16, 53), QPointF(50, 53))
         elif mode == "LINE":
-            painter.drawLine(QPointF(14, 48), QPointF(48, 14))
-            painter.setBrush(QColor(color))
-            painter.drawEllipse(QPointF(12, 46), 4, 4)
-            painter.drawEllipse(QPointF(46, 12), 4, 4)
+            # Clean geometric vector segment with glowing hollow handles
+            painter.drawLine(QPointF(16, 48), QPointF(48, 16))
+            painter.setBrush(QColor("#0F172A"))
+            painter.drawEllipse(QPointF(14, 50), 5.5, 5.5)
+            painter.drawEllipse(QPointF(50, 14), 5.5, 5.5)
         elif mode == "SHAPE":
-            painter.drawRoundedRect(QRectF(10, 11, 28, 28), 3, 3)
-            painter.drawEllipse(QRectF(27, 27, 26, 26))
-            painter.drawLine(QPointF(18, 18), QPointF(30, 18))
+            # Clean overlapping geometric trio (circle + rounded square + triangle)
+            painter.setBrush(soft)
+            painter.drawRoundedRect(QRectF(10, 12, 26, 26), 6, 6)
+            painter.setBrush(QColor(56, 232, 255, 72))
+            painter.drawEllipse(QPointF(40, 38), 15, 15)
         elif mode == "LASSO":
+            # Crisp dashed selection loop with subtle knot handle
+            dash_pen = QPen(main, 3.8, Qt.PenStyle.DashLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(dash_pen)
+            painter.setBrush(soft)
             path = QPainterPath()
-            path.moveTo(43, 42)
-            path.cubicTo(36, 52, 19, 51, 13, 38)
-            path.cubicTo(6, 22, 19, 11, 33, 14)
-            path.cubicTo(47, 17, 51, 29, 43, 37)
+            path.moveTo(44, 41)
+            path.cubicTo(36, 53, 18, 52, 12, 37)
+            path.cubicTo(6, 21, 20, 10, 35, 13)
+            path.cubicTo(49, 17, 52, 30, 44, 41)
             painter.drawPath(path)
-            painter.drawLine(QPointF(43, 37), QPointF(51, 44))
-            painter.drawEllipse(QPointF(51, 44), 2.5, 2.5)
+            painter.setPen(pen)
+            painter.setBrush(main)
+            painter.drawEllipse(QPointF(45, 42), 3.8, 3.8)
         elif mode == "TEXT":
-            painter.setFont(QFont("Segoe UI", 35, QFont.Weight.Bold))
-            painter.drawText(QRectF(12, 6, 40, 48), Qt.AlignmentFlag.AlignCenter, "T")
-            painter.drawLine(QPointF(13, 54), QPointF(51, 54))
+            # Crisp rounded text badge with serif-free bold T + baseline
+            painter.setBrush(soft)
+            painter.drawRoundedRect(QRectF(9, 10, 46, 44), 10, 10)
+            painter.setFont(QFont("Segoe UI", 28, QFont.Weight.Bold))
+            painter.drawText(QRectF(9, 10, 46, 42), Qt.AlignmentFlag.AlignCenter, "T")
         elif mode == "LATEX":
-            path = QPainterPath(QPointF(46, 14))
-            path.lineTo(18, 14)
-            path.lineTo(34, 32)
-            path.lineTo(18, 50)
-            path.lineTo(46, 50)
+            # Bold precision sigma mark
+            painter.setPen(QPen(main, 4.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            path = QPainterPath(QPointF(46, 15))
+            path.lineTo(18, 15)
+            path.lineTo(35, 32)
+            path.lineTo(18, 49)
+            path.lineTo(46, 49)
             painter.drawPath(path)
-            painter.drawLine(QPointF(46, 14), QPointF(46, 20))
-            painter.drawLine(QPointF(46, 50), QPointF(46, 44))
+        elif mode == "STEM":
+            # Clean Erlenmeyer chemistry flask with glowing liquid fill
+            flask = QPainterPath(QPointF(25, 11))
+            flask.lineTo(39, 11)
+            flask.lineTo(37, 25)
+            flask.lineTo(52, 50)
+            flask.quadTo(54, 54, 48, 54)
+            flask.lineTo(16, 54)
+            flask.quadTo(10, 54, 12, 50)
+            flask.lineTo(27, 25)
+            flask.closeSubpath()
+            painter.setBrush(QColor(92, 230, 154, 70))
+            painter.drawPath(flask)
+            painter.drawLine(QPointF(22, 11), QPointF(42, 11))
+            painter.setBrush(main)
+            painter.drawEllipse(QPointF(28, 43), 3.0, 3.0)
+            painter.drawEllipse(QPointF(38, 39), 2.2, 2.2)
         elif mode == "IMAGE":
-            painter.drawRoundedRect(QRectF(8, 10, 48, 42), 5, 5)
-            painter.drawEllipse(QPointF(42, 21), 3.5, 3.5)
-            path = QPainterPath(QPointF(12, 46))
-            path.lineTo(24, 32)
-            path.lineTo(32, 40)
-            path.lineTo(40, 29)
-            path.lineTo(52, 45)
+            painter.setBrush(soft)
+            painter.drawRoundedRect(QRectF(8, 11, 48, 42), 9, 9)
+            painter.setBrush(main)
+            painter.drawEllipse(QPointF(42, 23), 3.8, 3.8)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            path = QPainterPath(QPointF(13, 47))
+            path.lineTo(24, 34)
+            path.lineTo(33, 42)
+            path.lineTo(41, 31)
+            path.lineTo(51, 47)
             painter.drawPath(path)
         painter.end()
         return QIcon(pixmap)
@@ -4726,13 +4790,13 @@ class NotebookWindow(QMainWindow):
         heading.addWidget(close_pages_btn)
         layout.addLayout(heading)
 
-        new_page_btn = QPushButton("New page")
+        new_page_btn = QPushButton("New slide")
         new_page_btn.setObjectName("NewPageButton")
         new_page_btn.setIcon(self.make_action_icon("PLUS"))
         new_page_btn.setIconSize(QSize(16, 16))
-        new_page_btn.setAccessibleName("New page")
+        new_page_btn.setAccessibleName("New slide")
         new_page_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        new_page_btn.clicked.connect(lambda: self.show_new_page_menu(new_page_btn))
+        new_page_btn.clicked.connect(lambda: self.add_new_page("Black slide"))
         layout.addWidget(new_page_btn)
 
         self.page_list = QListWidget()
@@ -4954,7 +5018,7 @@ class NotebookWindow(QMainWindow):
         if not hasattr(self, "canvas"):
             return
         cw, ch = self.canvas.width(), self.canvas.height()
-        dock_bottom_margin = 16
+        dock_bottom_margin = 10
         dock_y = ch - dock_bottom_margin
         if hasattr(self, "floating_dock"):
             self.floating_dock.adjustSize()
@@ -7750,7 +7814,24 @@ class WorkspaceWindow(QMainWindow):
         self.profile_key = ""
         self.legacy_profile_key = ""
         self._allow_exit_without_confirmation = False
+        self._force_quit = False
         self.open_windows: list[QMainWindow] = []
+        self.tray_icon: Optional[QSystemTrayIcon] = None
+        if QSystemTrayIcon.isSystemTrayAvailable():
+            tray = QSystemTrayIcon(robustnotes_icon(), self)
+            tray.setToolTip(f"RobustNotes v{APP_VERSION}")
+            tray_menu = QMenu()
+            open_act = tray_menu.addAction("Open RobustNotes")
+            open_act.triggered.connect(self.restore_from_tray)
+            update_act = tray_menu.addAction("Check for updates…")
+            update_act.triggered.connect(lambda: (self.restore_from_tray(), self.check_for_updates(silent=False)))
+            tray_menu.addSeparator()
+            quit_act = tray_menu.addAction("Quit RobustNotes")
+            quit_act.triggered.connect(self.quit_from_tray)
+            tray.setContextMenu(tray_menu)
+            tray.activated.connect(self._on_tray_activated)
+            tray.show()
+            self.tray_icon = tray
         self.setWindowTitle("RobustNotes — Workspace")
         self.resize(1240, 820)
         self.setMinimumSize(960, 680)
@@ -7884,12 +7965,52 @@ class WorkspaceWindow(QMainWindow):
         layout.addWidget(self.document_stack, 1)
         return page
 
+    def restore_from_tray(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _on_tray_activated(self, reason) -> None:
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            self.restore_from_tray()
+
+    def quit_from_tray(self) -> None:
+        self._force_quit = True
+        self._allow_exit_without_confirmation = True
+        if self.tray_icon is not None:
+            self.tray_icon.hide()
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+
+    def _dispose_all_editor_windows(self) -> None:
+        """Save, remove, and free every editor window so zero ghost canvases stay in RAM."""
+        for window in list(self.open_windows):
+            if isinstance(window, NotebookWindow):
+                window.save_document()
+                if window.document_save_timer.isActive():
+                    window.document_save_timer.stop()
+                if window.thumbnail_timer.isActive():
+                    window.thumbnail_timer.stop()
+                window.pages.clear()
+                window._saved_page_image_keys.clear()
+                window._saved_canvas_image_keys.clear()
+            elif isinstance(window, TextFileWindow):
+                window.save_timer.stop()
+                window.save_file()
+            if hasattr(self, "document_stack"):
+                self.document_stack.removeWidget(window)
+            window.hide()
+            window.deleteLater()
+        self.open_windows.clear()
+        gc.collect()
+
     def return_to_dashboard(self) -> None:
-        current = self.document_stack.currentWidget()
-        if isinstance(current, NotebookWindow):
-            current.save_document()
-        elif isinstance(current, TextFileWindow):
-            current.save_file()
+        self._dispose_all_editor_windows()
         self.stack.setCurrentWidget(self.dashboard_page)
         self.refresh_documents()
 
@@ -9144,10 +9265,12 @@ class WorkspaceWindow(QMainWindow):
             self.open_notebook(self.unique_path(title, ".rboard"), "whiteboard")
 
     def open_notebook(self, path: Path, document_type: str, template_name: str = "Black slide"):
-        for existing in self.open_windows:
+        for existing in list(self.open_windows):
             if isinstance(existing, NotebookWindow) and existing.document_path == path:
                 self.show_document(existing, existing.document_title)
                 return
+        # Dispose any unused editor canvas before opening a new one in the same window.
+        self._dispose_all_editor_windows()
         window = NotebookWindow(
             path, document_type, self.refresh_documents, self.workspace_dir / "settings.ini", template_name,
             on_open_study_source=self.open_study_source,
@@ -9158,7 +9281,6 @@ class WorkspaceWindow(QMainWindow):
         self.document_stack.addWidget(window)
         self.open_windows.append(window)
         window.destroyed.connect(lambda: self.release_window(window))
-        window.show()
         self.show_document(window, window.document_title)
         self.refresh_documents()
 
@@ -9327,33 +9449,32 @@ class WorkspaceWindow(QMainWindow):
             self.open_text_file(path)
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt override
-        # The editors live inside this window now, so flush their pending work
-        # before the parent closes and Qt tears down the embedded widgets.
-        open_documents = list(self.open_windows)
-        for window in open_documents:
-            if isinstance(window, NotebookWindow):
-                if window.music_dialog is not None:
-                    window.music_dialog.end_session()
-                window.save_document()
-            elif isinstance(window, TextFileWindow):
-                window.save_timer.stop()
-                window.save_file()
         application = QApplication.instance()
         update_shutdown = bool(
             application is not None
             and application.property("robustnotes_update_in_progress")
         )
-        if open_documents and not self._allow_exit_without_confirmation and not update_shutdown:
-            answer = QMessageBox.question(
-                self,
-                "Close RobustNotes?",
-                "You still have documents open. Their latest changes have been saved. Close the workspace?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-                QMessageBox.StandardButton.Cancel,
+        # Keep RobustNotes running lightweight in the system tray when closed normally.
+        if (
+            self.tray_icon is not None
+            and not self._force_quit
+            and not self._allow_exit_without_confirmation
+            and not update_shutdown
+        ):
+            self._dispose_all_editor_windows()
+            self.stack.setCurrentWidget(self.dashboard_page)
+            event.ignore()
+            self.hide()
+            self.tray_icon.showMessage(
+                "RobustNotes is still running",
+                "Minimized to the system tray with low memory usage. Click the tray icon to reopen.",
+                QSystemTrayIcon.MessageIcon.Information,
+                2500,
             )
-            if answer != QMessageBox.StandardButton.Yes:
-                event.ignore()
-                return
+            return
+        self._dispose_all_editor_windows()
+        if self.tray_icon is not None:
+            self.tray_icon.hide()
         super().closeEvent(event)
 
 
@@ -9361,6 +9482,7 @@ if __name__ == "__main__":
     app = QApplication(sys.argv)
     app.setApplicationName("RobustNotes Studio")
     app.setWindowIcon(robustnotes_icon())
+    app.setQuitOnLastWindowClosed(False)
     app.setStyle("Fusion")
     window = WorkspaceWindow()
     window.show()
