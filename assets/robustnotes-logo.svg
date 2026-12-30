@@ -1,64 +1,38 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300" fill="none">
   <defs>
-    <linearGradient id="rnPrimary" x1="20" y1="20" x2="260" y2="290" gradientUnits="userSpaceOnUse">
+    <linearGradient id="rnWingLeft" x1="20" y1="30" x2="150" y2="250" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#5DF0FF"/>
-      <stop offset="52%" stop-color="#38BDF8"/>
-      <stop offset="100%" stop-color="#A78BFA"/>
+      <stop offset="55%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#2563EB"/>
     </linearGradient>
-    <linearGradient id="rnSoft" x1="40" y1="40" x2="220" y2="250" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#48DDF0" stop-opacity="0.28"/>
-      <stop offset="100%" stop-color="#A78BFA" stop-opacity="0.10"/>
+    <linearGradient id="rnWingRight" x1="110" y1="30" x2="260" y2="250" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="52%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#A855F7"/>
     </linearGradient>
-    <linearGradient id="rnTextAccent" x1="650" y1="100" x2="980" y2="220" gradientUnits="userSpaceOnUse">
+    <linearGradient id="rnFold" x1="90" y1="40" x2="195" y2="245" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7DF5FF"/>
+      <stop offset="100%" stop-color="#3B82F6"/>
+    </linearGradient>
+    <linearGradient id="rnWordAccent" x1="620" y1="80" x2="1050" y2="210" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#5DF0FF"/>
-      <stop offset="100%" stop-color="#60A5FA"/>
+      <stop offset="100%" stop-color="#818CF8"/>
     </linearGradient>
-    <filter id="rnGlow" x="-25%" y="-25%" width="150%" height="150%">
-      <feGaussianBlur stdDeviation="8" result="blur"/>
-      <feMerge>
-        <feMergeNode in="blur"/>
-        <feMergeNode in="SourceGraphic"/>
-      </feMerge>
-    </filter>
   </defs>
 
-  <!-- Floating Emblem Mark (Transparent Background) -->
-  <g transform="translate(36, 26)">
-    <!-- Soft dark-glass outer squircle with gradient rim (transparent outside) -->
-    <rect x="8" y="8" width="252" height="252" rx="64" fill="#0D1422" fill-opacity="0.92" stroke="url(#rnPrimary)" stroke-width="4.5"/>
-
-    <!-- Minimal geometric open notebook pages forming dynamic wings -->
-    <path d="M56 102 C78 86, 110 86, 134 108 L134 202 C110 184, 78 184, 56 198 Z"
-          fill="#0F172A" stroke="url(#rnPrimary)" stroke-width="6.5" stroke-linejoin="round"/>
-    <path d="M212 102 C190 86, 158 86, 134 108 L134 202 C158 184, 190 184, 212 198 Z"
-          fill="#131D30" stroke="url(#rnPrimary)" stroke-width="6.5" stroke-linejoin="round"/>
-
-    <!-- Precision chalk-note lines inside left page -->
-    <line x1="76" y1="126" x2="112" y2="128" stroke="#F8FAFC" stroke-width="5" stroke-linecap="round" stroke-opacity="0.92"/>
-    <line x1="76" y1="149" x2="106" y2="151" stroke="#94A3B8" stroke-width="4.5" stroke-linecap="round" stroke-opacity="0.80"/>
-    <line x1="76" y1="170" x2="98" y2="171" stroke="#64748B" stroke-width="4.5" stroke-linecap="round" stroke-opacity="0.65"/>
-
-    <!-- Subtle orbital STEM curve on right page -->
-    <ellipse cx="174" cy="144" rx="22" ry="9" transform="rotate(-24 174 144)" stroke="#5DF0FF" stroke-width="3.5" stroke-opacity="0.88"/>
-    <circle cx="174" cy="144" r="4.5" fill="#F8FAFC"/>
-
-    <!-- Tapered precision Apple Pencil / fountain stylus nib touching the spine -->
-    <path d="M134 114 L148 78 L184 36 C191 29, 202 36, 196 44 L162 88 Z" fill="url(#rnPrimary)" filter="url(#rnGlow)"/>
-    <line x1="138" y1="108" x2="156" y2="86" stroke="#0B1120" stroke-width="2.5" stroke-linecap="round"/>
-    <circle cx="160" cy="81" r="3" fill="#0B1120"/>
-
-    <!-- Top-right precision sparkle accent -->
-    <path d="M222 40 L226 54 L240 58 L226 62 L222 76 L218 62 L204 58 L218 54 Z" fill="#5DF0FF" filter="url(#rnGlow)"/>
+  <!-- Pure standalone geometric ribbon mark — NO box, NO background, NO border -->
+  <g transform="translate(24, 18) scale(0.515)">
+    <path d="M84 378 C84 398, 100 412, 120 412 C139 412, 152 401, 158 383 L228 156 C236 130, 217 104, 190 104 C169 104, 153 119, 149 139 L84 378 Z"
+          fill="url(#rnWingLeft)"/>
+    <path d="M428 134 C428 114, 412 100, 392 100 C373 100, 360 111, 354 129 L284 356 C276 382, 295 408, 322 408 C343 408, 359 393, 363 373 L428 134 Z"
+          fill="url(#rnWingRight)"/>
+    <path d="M190 104 C212 104, 229 116, 238 136 L340 356 C349 376, 339 408, 314 408 C293 408, 276 396, 267 376 L166 156 C156 134, 168 104, 190 104 Z"
+          fill="url(#rnFold)" fill-opacity="0.96"/>
+    <path d="M198 118 L318 378" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" stroke-opacity="0.28"/>
   </g>
 
-  <!-- Crisp Modern Wordmark (Transparent Background) -->
-  <g transform="translate(340, 0)">
-    <text x="0" y="176" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="112" font-weight="800" letter-spacing="-3.5" fill="#F8FAFC">Robust<tspan fill="url(#rnTextAccent)">Notes</tspan></text>
-
-    <!-- Hairline gradient accent rule -->
-    <rect x="4" y="200" width="164" height="5" rx="2.5" fill="url(#rnPrimary)"/>
-
-    <!-- Clean tracked STEM subtitle -->
-    <text x="4" y="238" font-family="'Segoe UI', 'Inter', system-ui, sans-serif" font-size="22" font-weight="700" letter-spacing="6.5" fill="#94A3B8">STEM  ·  LATEX  ·  SMART BOARD</text>
+  <!-- Crisp Microsoft/IBM-inspired wordmark (transparent background) -->
+  <g transform="translate(306, 0)">
+    <text x="0" y="182" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="116" font-weight="800" letter-spacing="-3.5" fill="#F8FAFC">Robust<tspan fill="url(#rnWordAccent)">Notes</tspan></text>
   </g>
 </svg>
