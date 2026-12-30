@@ -34,7 +34,7 @@ from typing import Any, Optional, Sequence, TypedDict, cast
 from urllib.parse import urlencode, urlparse
 
 
-APP_VERSION = "0.9.0"
+APP_VERSION = "0.9.1"
 UPDATE_REPOSITORY = "specrthyahskod/RobustNotes"
 
 
@@ -7149,9 +7149,10 @@ class NotebookWindow(QMainWindow):
             return "'" + value.replace("'", "''") + "'"
         temporary_dir = Path(tempfile.gettempdir())
         process_id = os.getpid()
+        install_dir = str(app_path.parent)
         script_path = temporary_dir / f"robustnotes-update-{process_id}.ps1"
         marker_path = temporary_dir / f"robustnotes-update-{process_id}.started"
-        log_path = temporary_dir / f"robustnotes-update-{process_id}.log"
+        log_path = temporary_dir / "robustnotes-update.log"
         installer = str(Path(installer_path).resolve())
         system_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
         powershell = system_root / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
@@ -7162,19 +7163,24 @@ class NotebookWindow(QMainWindow):
             f"$ErrorActionPreference = 'Stop'\n"
             f"$installer = {ps_quote(installer)}\n"
             f"$app = {ps_quote(str(app_path))}\n"
+            f"$installDir = {ps_quote(install_dir)}\n"
             f"$marker = {ps_quote(str(marker_path))}\n"
             f"$log = {ps_quote(str(log_path))}\n"
             "try {\n"
             "    [System.IO.File]::WriteAllText($marker, 'ready')\n"
+            "    Add-Content -LiteralPath $log -Value \"$(Get-Date -Format o): Starting update to $installer in $installDir\"\n"
             f"    Wait-Process -Id {process_id} -Timeout 12 -ErrorAction SilentlyContinue\n"
+            "    Get-Process -Name 'RobustNotes' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $app } | Stop-Process -Force -ErrorAction SilentlyContinue\n"
             "    Start-Sleep -Milliseconds 600\n"
-            "    $result = Start-Process -FilePath $installer -ArgumentList '/SILENT /CLOSEAPPLICATIONS /NORESTART /SUPPRESSMSGBOXES' -Wait -PassThru\n"
+            "    $argsList = @('/SILENT', '/CLOSEAPPLICATIONS', '/FORCECLOSEAPPLICATIONS', '/NORESTART', \"/DIR=`\"$installDir`\"\")\n"
+            "    $result = Start-Process -FilePath $installer -ArgumentList $argsList -Wait -PassThru\n"
+            "    Add-Content -LiteralPath $log -Value \"$(Get-Date -Format o): Installer exit code $($result.ExitCode)\"\n"
             "    if ($result.ExitCode -ne 0) { throw \"Installer exited with code $($result.ExitCode)\" }\n"
-            "    Start-Sleep -Milliseconds 400\n"
+            "    Start-Sleep -Milliseconds 500\n"
             "    Start-Process -FilePath $app\n"
             "    Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue\n"
             "} catch {\n"
-            "    Add-Content -LiteralPath $log -Value \"$(Get-Date -Format o): $($_.Exception.Message)\"\n"
+            "    Add-Content -LiteralPath $log -Value \"$(Get-Date -Format o): ERROR: $($_.Exception.Message)\"\n"
             "    if (Test-Path -LiteralPath $app) { Start-Process -FilePath $app }\n"
             "} finally {\n"
             "    Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue\n"
@@ -8133,6 +8139,26 @@ class WorkspaceWindow(QMainWindow):
             if answer == QMessageBox.StandardButton.Yes:
                 QDesktopServices.openUrl(QUrl(f"https://github.com/{UPDATE_REPOSITORY}/releases/latest"))
             return
+        # Loop guard: if we just attempted this exact version in the last 3 minutes
+        # and are still running an older build, stop auto-looping and let the user install manually.
+        last_ver = str(self.settings.value("lastAttemptedUpdateVersion", ""))
+        try:
+            last_ts = float(self.settings.value("lastAttemptedUpdateTime", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            last_ts = 0.0
+        if last_ver == version and (time.time() - last_ts) < 180.0:
+            answer = QMessageBox.warning(
+                self,
+                "Update did not complete",
+                f"RobustNotes tried to install {version} moments ago, but v{APP_VERSION} is still running.\n\n"
+                "This usually happens when an old copy is installed in a protected folder or still running in the system tray.\n"
+                "Open the GitHub release page to install manually?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if answer == QMessageBox.StandardButton.Yes:
+                QDesktopServices.openUrl(QUrl(f"https://github.com/{UPDATE_REPOSITORY}/releases/latest"))
+            return
         answer = QMessageBox.question(
             self,
             "RobustNotes update available",
@@ -8143,6 +8169,9 @@ class WorkspaceWindow(QMainWindow):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
+        self.settings.setValue("lastAttemptedUpdateVersion", version)
+        self.settings.setValue("lastAttemptedUpdateTime", time.time())
+        self.settings.sync()
         worker = UpdateDownloadWorker(version, url, digest, checksum_url)
         self._ws_download_worker = worker
         progress_dialog = QDialog(self)
@@ -8157,26 +8186,62 @@ class WorkspaceWindow(QMainWindow):
         worker.progress.connect(lambda pct: status_lbl.setText(f"Downloading RobustNotes {version}… {pct}%"))
         def on_ready(path: str) -> None:
             progress_dialog.close()
-            # Flush any open documents before handing off to the installer.
-            for win in list(self.open_windows):
-                if isinstance(win, NotebookWindow):
-                    win.save_document()
-                elif isinstance(win, TextFileWindow):
-                    win.save_file()
+            self._dispose_all_editor_windows()
             self._allow_exit_without_confirmation = True
-            if hasattr(self, "open_windows") and self.open_windows and isinstance(self.open_windows[0], NotebookWindow):
-                self.open_windows[0].install_downloaded_update(path)
-                return
-            # Direct silent Inno Setup launch when no notebook window is open.
+            self._force_quit = True
+            # Route through the same exact-/DIR PowerShell helper so the installer
+            # overwrites the running executable in place, closes tray duplicates,
+            # logs any errors to %TEMP%\robustnotes-update.log, and relaunches cleanly.
+            app_path = Path(sys.executable).resolve()
+            install_dir = str(app_path.parent)
+            temporary_dir = Path(tempfile.gettempdir())
+            pid = os.getpid()
+            script_path = temporary_dir / f"robustnotes-update-{pid}.ps1"
+            log_path = temporary_dir / "robustnotes-update.log"
+            def _pq(val: str) -> str:
+                return "'" + val.replace("'", "''") + "'"
+            script = (
+                "$ErrorActionPreference = 'Stop'\n"
+                f"$installer = {_pq(str(Path(path).resolve()))}\n"
+                f"$app = {_pq(str(app_path))}\n"
+                f"$installDir = {_pq(install_dir)}\n"
+                f"$log = {_pq(str(log_path))}\n"
+                "try {\n"
+                f"    Wait-Process -Id {pid} -Timeout 12 -ErrorAction SilentlyContinue\n"
+                "    Get-Process -Name 'RobustNotes' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $app } | Stop-Process -Force -ErrorAction SilentlyContinue\n"
+                "    Start-Sleep -Milliseconds 600\n"
+                "    $argsList = @('/SILENT', '/CLOSEAPPLICATIONS', '/FORCECLOSEAPPLICATIONS', '/NORESTART', \"/DIR=`\"$installDir`\"\")\n"
+                "    $result = Start-Process -FilePath $installer -ArgumentList $argsList -Wait -PassThru\n"
+                "    Add-Content -LiteralPath $log -Value \"$(Get-Date -Format o): Installer exit code $($result.ExitCode)\"\n"
+                "    if ($result.ExitCode -ne 0) { throw \"Installer exited with code $($result.ExitCode)\" }\n"
+                "    Start-Sleep -Milliseconds 500\n"
+                "    Start-Process -FilePath $app\n"
+                "    Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue\n"
+                "} catch {\n"
+                "    Add-Content -LiteralPath $log -Value \"$(Get-Date -Format o): ERROR: $($_.Exception.Message)\"\n"
+                "    if (Test-Path -LiteralPath $app) { Start-Process -FilePath $app }\n"
+                "} finally {\n"
+                "    Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue\n"
+                "}\n"
+            )
             try:
+                script_path.write_text(script, encoding="utf-8")
+                sys_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+                ps_exe = sys_root / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+                env = os.environ.copy()
+                for var in ("PYTHONHOME", "PYTHONPATH", "_PYI_APPLICATION_HOME_DIR", "_PYI_ARCHIVE_FILE",
+                            "QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH", "QT_QPA_FONTDIR"):
+                    env.pop(var, None)
                 subprocess.Popen(
-                    [path, "/SILENT", "/CLOSEAPPLICATIONS", "/NORESTART", "/SUPPRESSMSGBOXES"],
-                    close_fds=True,
+                    [str(ps_exe), "-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", str(script_path)],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    env=env, cwd=install_dir,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
                 QTimer.singleShot(250, QApplication.closeAllWindows)
                 QTimer.singleShot(1200, lambda: os._exit(0))
             except OSError as error:
-                QMessageBox.warning(self, "Update failed", f"Could not launch the installer:\n{error}")
+                QMessageBox.warning(self, "Update failed", f"Could not launch the update helper:\n{error}")
         def on_fail(msg: str) -> None:
             progress_dialog.close()
             QMessageBox.warning(self, "Update failed", msg)
