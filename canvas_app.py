@@ -33,7 +33,7 @@ from typing import Any, Optional, Sequence, TypedDict, cast
 from urllib.parse import urlencode, urlparse
 
 
-APP_VERSION = "0.7.0"
+APP_VERSION = "0.7.1"
 UPDATE_REPOSITORY = "specrthyahskod/RobustNotes"
 
 
