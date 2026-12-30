@@ -33,7 +33,7 @@ from typing import Any, Optional, Sequence, TypedDict, cast
 from urllib.parse import urlencode, urlparse
 
 
-APP_VERSION = "0.4.0"
+APP_VERSION = "0.4.1"
 UPDATE_REPOSITORY = "specrthyahskod/RobustNotes"
 
 
@@ -1890,14 +1890,14 @@ class Theme(TypedDict):
 
 THEMES: dict[str, Theme] = {
     "Cyber Cyan": {
-        "canvas": "#17191F",
-        "surface": "#20232B",
-        "surface_alt": "#292D37",
-        "border": "#363B48",
+        "canvas": "#0F131A",
+        "surface": "#161B24",
+        "surface_alt": "#1F2633",
+        "border": "#2B3445",
         "accent": "#48DDF0",
         "text": "#F2F4F8",
         "muted": "#A3AAB8",
-        "swatches": ["#48DDF0", "#FF657A", "#62D6A5", "#FFD166", "#B69CFF", "#FFFFFF"],
+        "swatches": ["#FFFFFF", "#38E8FF", "#FFE066", "#5CE69A", "#FF6B81", "#C09BFF"],
     },
     "Emerald Studio": {
         "canvas": "#111A17",
@@ -2259,7 +2259,7 @@ class LatexEditorDialog(QDialog):
         self,
         parent: Optional[QWidget] = None,
         initial_latex: str = r"E = mc^2",
-        initial_color: str = "#1A2433",
+        initial_color: str = "#FFFFFF",
         initial_size: int = 24,
         is_editing: bool = False,
     ):
@@ -2370,12 +2370,12 @@ class LatexEditorDialog(QDialog):
         top.addWidget(color_lbl)
         self.color_buttons: list[QPushButton] = []
         for hex_col, name in [
-            ("#1A2433", "Ink Black"),
-            ("#0E7490", "Physics Cyan"),
-            ("#0F766E", "Chem Teal"),
-            ("#6D28D9", "Math Violet"),
-            ("#DC2626", "Highlight Red"),
-            ("#FFFFFF", "White Ink"),
+            ("#FFFFFF", "Chalk White"),
+            ("#38E8FF", "Physics Cyan"),
+            ("#FFE066", "Chalk Yellow"),
+            ("#5CE69A", "Chem Green"),
+            ("#FF6B81", "Coral Red"),
+            ("#C09BFF", "Math Violet"),
         ]:
             btn = QPushButton()
             btn.setFixedSize(24, 24)
@@ -2458,7 +2458,7 @@ class LatexEditorDialog(QDialog):
             btn.setStyleSheet(
                 f"QPushButton {{ background: {c}; border: 2px solid {border}; border-radius: 12px; padding: 0; }}"
             )
-        bg = "#1D2432" if self.selected_color.lower() == "#ffffff" else "#FFFFFF"
+        bg = "#000000" if self.selected_color.lower() != "#1a2433" else "#FFFFFF"
         self.preview_label.setStyleSheet(
             f"QLabel#PreviewBox {{ background: {bg}; border: 1px solid #303B4E; border-radius: 12px; padding: 16px; }}"
         )
@@ -2672,7 +2672,7 @@ class SmoothCanvasView(QGraphicsView):
         self.current_mode = "PEN"
         self.lasso_submode = "FREE"
         self.shape_submode = "RECT"
-        self.pen_color = QColor("#48DDF0")
+        self.pen_color = QColor("#FFFFFF")
         self.accent_color = QColor("#48DDF0")
         self.pen_width = 3.0
         self.stroke_stabilization = 0.35
@@ -3595,7 +3595,7 @@ class NotebookWindow(QMainWindow):
         document_type: str = "notebook",
         on_saved=None,
         settings_path: Optional[Path] = None,
-        template_name: str = "Dot grid",
+        template_name: str = "Black slide",
         on_open_study_source=None,
         on_back_to_workspace=None,
         parent: Optional[QWidget] = None,
@@ -5344,34 +5344,16 @@ class NotebookWindow(QMainWindow):
 
     def show_new_page_menu(self, anchor: QWidget) -> None:
         menu = QMenu(self)
-        if self.document_type == "notebook":
-            for template_name in (
-                "Dot grid",
-                "Graph grid",
-                "Coordinate plane",
-                "Hex grid (Chem)",
-                "Isometric 3D",
-                "Ruled",
-                "Cornell notes",
-                "Meeting notes",
-                "Weekly planner",
-                "A5",
-            ):
-                action = menu.addAction(template_name)
-                action.triggered.connect(
-                    lambda _checked=False, selected=template_name: self.add_new_page(selected)
-                )
-        else:
-            action = menu.addAction("Blank page")
-            action.triggered.connect(lambda: self.add_new_page())
+        action = menu.addAction("Black slide (16:9)")
+        action.triggered.connect(lambda: self.add_new_page("Black slide"))
         menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
 
     def add_new_page(self, template_name: Optional[str] = None) -> None:
         if self.document_type == "notebook":
-            chosen_template = template_name or self.template_name or "Dot grid"
+            chosen_template = "Black slide"
             page_number = len(self.pages) + 1
             page_pixmap = self.make_notebook_template(self.load_or_create_template(), chosen_template)
-            self.add_page(page_pixmap, f"Page {page_number}")
+            self.add_page(page_pixmap, f"Slide {page_number}")
         else:
             self.add_page()
         self.save_document()
@@ -5401,7 +5383,7 @@ class NotebookWindow(QMainWindow):
 
     def render_scene_thumbnail(self, scene: PageScene) -> QIcon:
         thumbnail = QPixmap(178, 104)
-        thumbnail.fill(QColor("#E9EBEF"))
+        thumbnail.fill(QColor("#000000"))
         painter = QPainter(thumbnail)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         scene.render(painter, QRectF(0, 0, 178, 104), scene.page_rect)
@@ -5419,8 +5401,8 @@ class NotebookWindow(QMainWindow):
         if scene is None:
             return None
         item = CanvasTextItem(text)
-        item.setFont(QFont("Segoe UI", 20))
-        item.setDefaultTextColor(QColor("#172334"))
+        item.setFont(QFont("Segoe UI", 22))
+        item.setDefaultTextColor(QColor("#F8FAFC"))
         page = scene.page_rect.adjusted(14, 14, -14, -14)
         x = min(max(scene_pos.x(), page.left()), page.right())
         item.setTextWidth(min(480.0, max(40.0, page.right() - x)))
@@ -5589,23 +5571,8 @@ class NotebookWindow(QMainWindow):
     def change_page_layout(self, index: int) -> None:
         if self.document_type != "notebook" or not (0 <= index < len(self.pages)):
             return
-        choices = [
-            "Dot grid",
-            "Graph grid",
-            "Coordinate plane",
-            "Hex grid (Chem)",
-            "Isometric 3D",
-            "Ruled",
-            "Cornell notes",
-            "Meeting notes",
-            "Weekly planner",
-            "A5",
-        ]
-        selected, accepted = QInputDialog.getItem(self, "Change page layout", "Layout:", choices, 0, False)
-        if not accepted:
-            return
         scene = self.pages[index]
-        background = self.make_notebook_template(self.load_or_create_template(), selected)
+        background = self.make_notebook_template(self.load_or_create_template(), "Black slide")
         scene.template_pixmap = QPixmap(background)
         scene.bg_item.setPixmap(background)
         if self.page_list.currentRow() == index:
@@ -5613,6 +5580,7 @@ class NotebookWindow(QMainWindow):
         else:
             self.page_list.item(index).setIcon(self.render_scene_thumbnail(scene))
         self.save_document()
+        self.statusBar().showMessage("Slide reset to pitch black (16:9)", 3000)
 
     def export_page_image(self, index: int) -> None:
         if not (0 <= index < len(self.pages)):
@@ -5627,7 +5595,7 @@ class NotebookWindow(QMainWindow):
             filename += ".png"
         scene = self.pages[index]
         image = QImage(round(scene.page_rect.width()), round(scene.page_rect.height()), QImage.Format.Format_ARGB32_Premultiplied)
-        image.fill(QColor("#FFFFFF"))
+        image.fill(QColor("#000000"))
         selected_items = scene.selectedItems()
         scene.clearSelection()
         painter = QPainter(image)
@@ -6247,7 +6215,7 @@ class NotebookWindow(QMainWindow):
                 selected_items = scene.selectedItems()
                 scene.clearSelection()
                 try:
-                    painter.fillRect(target, QColor("#FFFFFF"))
+                    painter.fillRect(target, QColor("#000000"))
                     scene.render(painter, destination, page_rect)
                 finally:
                     for item in selected_items:
@@ -6630,188 +6598,27 @@ class NotebookWindow(QMainWindow):
 
     @staticmethod
     def make_whiteboard_template() -> QPixmap:
-        pixmap = QPixmap(1920, 1200)
-        pixmap.fill(QColor("#FFFFFF"))
-        painter = QPainter(pixmap)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(QColor("#F3F5F8"), 1))
-        for x in range(48, 1920, 48):
-            painter.drawLine(x, 0, x, 1200)
-        for y in range(48, 1200, 48):
-            painter.drawLine(0, y, 1920, y)
-        painter.end()
+        pixmap = QPixmap(1920, 1080)
+        pixmap.fill(QColor("#000000"))
         return pixmap
 
     @staticmethod
-    def make_notebook_template(base: QPixmap, template_name: str) -> QPixmap:
-        if template_name == "Dot grid" or base.isNull():
-            return QPixmap(base)
-        pixmap = QPixmap(base.size())
-        pixmap.fill(QColor("#F8F7E9" if template_name == "A5" else "#FFFFFF"))
-        painter = QPainter(pixmap)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        width, height = pixmap.width(), pixmap.height()
-        blue = QColor("#D8E5F3")
-        accent = QColor("#E8A2A2")
-        if template_name == "A5":
-            painter.setPen(QPen(QColor("#E2E5DC"), max(1, round(height / 1273))))
-            first_rule = round(height * 0.082)
-            rule_spacing = max(1, round(height * 0.0415))
-            for y in range(first_rule, height, rule_spacing):
-                painter.drawLine(0, y, width, y)
-            painter.setPen(QPen(QColor("#E06B70"), max(1, round(width / 900))))
-            painter.drawLine(round(width * 0.154), 0, round(width * 0.154), height)
-        elif template_name == "Graph grid":
-            minor = 24
-            major = minor * 5
-            painter.setPen(QPen(QColor("#E6EEF7"), 1))
-            for x in range(0, width, minor):
-                painter.drawLine(x, 0, x, height)
-            for y in range(0, height, minor):
-                painter.drawLine(0, y, width, y)
-            painter.setPen(QPen(QColor("#BDD1E6"), 1.6))
-            for x in range(0, width, major):
-                painter.drawLine(x, 0, x, height)
-            for y in range(0, height, major):
-                painter.drawLine(0, y, width, y)
-        elif template_name == "Coordinate plane":
-            step = 40
-            cx = (width // 2 // step) * step
-            cy = (height // 2 // step) * step
-            painter.setPen(QPen(QColor("#E7EDF5"), 1))
-            for x in range(0, width, step):
-                painter.drawLine(x, 0, x, height)
-            for y in range(0, height, step):
-                painter.drawLine(0, y, width, y)
-            axis_pen = QPen(QColor("#334155"), 2.4)
-            painter.setPen(axis_pen)
-            painter.drawLine(40, cy, width - 40, cy)
-            painter.drawLine(cx, 40, cx, height - 40)
-            # Arrowheads & subtle axis labels
-            painter.setFont(QFont("Segoe UI", 18, QFont.Weight.DemiBold))
-            painter.drawText(width - 68, cy - 14, "x")
-            painter.drawText(cx + 14, 62, "y")
-            painter.drawText(cx + 8, cy + 24, "O")
-        elif template_name == "Hex grid (Chem)":
-            radius = 32.0
-            dx = radius * 1.5
-            dy = radius * math.sqrt(3)
-            painter.setPen(QPen(QColor("#CFE0EC"), 1.4))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            cols = int(width / dx) + 3
-            rows = int(height / dy) + 3
-            for col in range(-1, cols):
-                for row in range(-1, rows):
-                    cx = col * dx
-                    cy = row * dy + (dy / 2 if col % 2 else 0)
-                    poly = QPolygonF([
-                        QPointF(cx + radius * math.cos(math.radians(60 * k)),
-                                cy + radius * math.sin(math.radians(60 * k)))
-                        for k in range(6)
-                    ])
-                    painter.drawPolygon(poly)
-        elif template_name == "Isometric 3D":
-            step = 48.0
-            dy = step * math.sqrt(3) / 2.0
-            painter.setPen(QPen(QColor("#D8E2EE"), 1.2))
-            y = 0.0
-            while y < height:
-                painter.drawLine(QPointF(0, y), QPointF(width, y))
-                y += dy
-            # 60° and 120° diagonal families
-            span = height / math.tan(math.radians(60))
-            x = -span - width
-            while x < width + span:
-                painter.drawLine(QPointF(x, height), QPointF(x + span, 0))
-                painter.drawLine(QPointF(x, 0), QPointF(x + span, height))
-                x += step
-        elif template_name == "Ruled":
-            painter.setPen(QPen(blue, 2))
-            for y in range(58, height - 24, 28):
-                painter.drawLine(0, y, width, y)
-        elif template_name == "Cornell notes":
-            painter.setPen(QPen(blue, 2))
-            for y in range(190, height - 35, 58):
-                painter.drawLine(70, y, width - 65, y)
-            painter.setPen(QPen(accent, 3))
-            painter.drawLine(round(width * 0.32), 190, round(width * 0.32), height - 35)
-            painter.drawLine(70, 150, width - 65, 150)
-        elif template_name == "Meeting notes":
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor("#F1F5FA"))
-            painter.drawRoundedRect(QRectF(62, 52, width - 124, 190), 18, 18)
-            painter.setPen(QPen(QColor("#7890AA"), 2))
-            painter.drawLine(86, 146, width - 86, 146)
-            painter.drawLine(86, 208, width - 86, 208)
-            painter.setPen(QPen(blue, 2))
-            for y in range(300, height - 120, 58):
-                painter.drawLine(70, y, width - 65, y)
-            painter.setPen(QPen(QColor("#B9C6D5"), 2))
-            painter.drawRoundedRect(QRectF(62, height - 105, width - 124, 60), 12, 12)
-        elif template_name == "Weekly planner":
-            left, top, right, bottom = 55, 75, width - 55, height - 55
-            columns, rows = 4, 2
-            cell_w, cell_h = (right - left) / columns, (bottom - top) / rows
-            for row in range(rows):
-                for column in range(columns):
-                    rect = QRectF(left + column * cell_w, top + row * cell_h, cell_w, cell_h)
-                    painter.setPen(QPen(QColor("#C9D5E2"), 2))
-                    painter.setBrush(QColor("#F7F9FC") if row == 0 else QColor("#FFFFFF"))
-                    painter.drawRoundedRect(rect.adjusted(6, 6, -6, -6), 12, 12)
-                    painter.setPen(QPen(QColor("#8CA0B5"), 2))
-                    painter.drawLine(round(rect.left() + 20), round(rect.top() + 64), round(rect.right() - 20), round(rect.top() + 64))
-        painter.end()
+    def make_notebook_template(base: QPixmap, template_name: str = "Black slide") -> QPixmap:
+        # Pitch-black 16:9 YouTube smart-board teaching slide
+        pixmap = QPixmap(1920, 1080)
+        pixmap.fill(QColor("#000000"))
         return pixmap
 
     @staticmethod
     def is_valid_page_template(pixmap: QPixmap) -> bool:
-        """Reject the all-black/corrupt default page asset without blocking dark PDFs."""
-        if pixmap.isNull():
-            return False
-        image = pixmap.toImage()
-        samples = [
-            image.pixelColor(round((image.width() - 1) * x), round((image.height() - 1) * y)).lightness()
-            for x, y in ((0.1, 0.1), (0.5, 0.1), (0.9, 0.1), (0.1, 0.5),
-                         (0.5, 0.5), (0.9, 0.5), (0.1, 0.9), (0.5, 0.9), (0.9, 0.9))
-        ]
-        return sum(samples) / len(samples) >= 48
+        """Accept any non-empty slide image, including pitch-black smart-board slides."""
+        return not pixmap.isNull() and pixmap.width() > 0 and pixmap.height() > 0
 
     # ----- Template and startup helpers ---------------------------------------
 
     def load_or_create_template(self) -> QPixmap:
-        assets_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
-        os.makedirs(assets_dir, exist_ok=True)
-        pdf_path = os.path.join(assets_dir, "sample-page.pdf")
-        png_path = os.path.join(assets_dir, "page_template.png")
-
-        if os.path.exists(png_path):
-            existing = QPixmap(png_path)
-            if self.is_valid_page_template(existing):
-                return existing
-
-        if HAS_PDF_SUPPORT and QPdfDocument is not None and os.path.exists(pdf_path):
-            document = QPdfDocument()
-            if document.load(pdf_path) == QPdfDocument.Error.None_ and document.pageCount() > 0:
-                page_size = document.pagePointSize(0)
-                width = 1920
-                height = max(1, round(width * page_size.height() / page_size.width()))
-                image = document.render(0, QSize(width, height))
-                pixmap = QPixmap.fromImage(image)
-                if self.is_valid_page_template(pixmap):
-                    pixmap.save(png_path)
-                    return pixmap
-
-        pixmap = QPixmap(1920, 1200)
-        pixmap.fill(QColor("#FAFBFD"))
-        painter = QPainter(pixmap)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        dot_pen = QPen(QColor("#E4E8EF"), 2)
-        painter.setPen(dot_pen)
-        for x in range(40, 1920, 40):
-            for y in range(40, 1200, 40):
-                painter.drawPoint(x, y)
-        painter.end()
-        pixmap.save(png_path)
+        pixmap = QPixmap(1920, 1080)
+        pixmap.fill(QColor("#000000"))
         return pixmap
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt override
@@ -8325,33 +8132,10 @@ class WorkspaceWindow(QMainWindow):
         layout.addWidget(subject_combo)
 
         template_combo = QComboBox()
-        template_combo.addItems([
-            "Dot grid",
-            "Graph grid",
-            "Coordinate plane",
-            "Hex grid (Chem)",
-            "Isometric 3D",
-            "Ruled",
-            "Cornell notes",
-            "Meeting notes",
-            "Weekly planner",
-            "A5",
-        ])
-        layout.addWidget(QLabel("Paper template"))
+        template_combo.addItems(["Black slide (16:9)"])
+        template_combo.setEnabled(False)
+        layout.addWidget(QLabel("Slide canvas"))
         layout.addWidget(template_combo)
-
-        def sync_default_template(subj: str) -> None:
-            defaults = {
-                "Physics": "Graph grid",
-                "Chemistry": "Hex grid (Chem)",
-                "Mathematics": "Coordinate plane",
-                "General": "Dot grid",
-            }
-            if subj in defaults:
-                template_combo.setCurrentText(defaults[subj])
-
-        subject_combo.currentTextChanged.connect(sync_default_template)
-        sync_default_template(subject_combo.currentText())
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
         create_btn = buttons.addButton("Create notebook  →", QDialogButtonBox.ButtonRole.AcceptRole)
@@ -8381,7 +8165,7 @@ class WorkspaceWindow(QMainWindow):
         if title:
             self.open_notebook(self.unique_path(title, ".rboard"), "whiteboard")
 
-    def open_notebook(self, path: Path, document_type: str, template_name: str = "Dot grid"):
+    def open_notebook(self, path: Path, document_type: str, template_name: str = "Black slide"):
         for existing in self.open_windows:
             if isinstance(existing, NotebookWindow) and existing.document_path == path:
                 self.show_document(existing, existing.document_title)
