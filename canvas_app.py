@@ -33,7 +33,7 @@ from typing import Any, Optional, Sequence, TypedDict, cast
 from urllib.parse import urlencode, urlparse
 
 
-APP_VERSION = "0.4.1"
+APP_VERSION = "0.5.0"
 UPDATE_REPOSITORY = "specrthyahskod/RobustNotes"
 
 
@@ -2535,6 +2535,495 @@ class LatexEditorDialog(QDialog):
         self.accept()
 
 
+# ---------------------------------------------------------------------------
+# High-School STEM Educational Tools (Offline)
+# ---------------------------------------------------------------------------
+
+PERIODIC_ELEMENTS: list[tuple[int, str, str, float, int, int, str]] = [
+    # (Z, symbol, name, mass, row, col, category)
+    (1, "H", "Hydrogen", 1.008, 0, 0, "nonmetal"),
+    (2, "He", "Helium", 4.003, 0, 17, "noble"),
+    (3, "Li", "Lithium", 6.941, 1, 0, "alkali"),
+    (4, "Be", "Beryllium", 9.012, 1, 1, "alkaline"),
+    (5, "B", "Boron", 10.81, 1, 12, "metalloid"),
+    (6, "C", "Carbon", 12.011, 1, 13, "nonmetal"),
+    (7, "N", "Nitrogen", 14.007, 1, 14, "nonmetal"),
+    (8, "O", "Oxygen", 15.999, 1, 15, "nonmetal"),
+    (9, "F", "Fluorine", 18.998, 1, 16, "halogen"),
+    (10, "Ne", "Neon", 20.180, 1, 17, "noble"),
+    (11, "Na", "Sodium", 22.990, 2, 0, "alkali"),
+    (12, "Mg", "Magnesium", 24.305, 2, 1, "alkaline"),
+    (13, "Al", "Aluminium", 26.982, 2, 12, "post"),
+    (14, "Si", "Silicon", 28.085, 2, 13, "metalloid"),
+    (15, "P", "Phosphorus", 30.974, 2, 14, "nonmetal"),
+    (16, "S", "Sulfur", 32.06, 2, 15, "nonmetal"),
+    (17, "Cl", "Chlorine", 35.45, 2, 16, "halogen"),
+    (18, "Ar", "Argon", 39.948, 2, 17, "noble"),
+    (19, "K", "Potassium", 39.098, 3, 0, "alkali"),
+    (20, "Ca", "Calcium", 40.078, 3, 1, "alkaline"),
+    (21, "Sc", "Scandium", 44.956, 3, 2, "transition"),
+    (22, "Ti", "Titanium", 47.867, 3, 3, "transition"),
+    (23, "V", "Vanadium", 50.942, 3, 4, "transition"),
+    (24, "Cr", "Chromium", 51.996, 3, 5, "transition"),
+    (25, "Mn", "Manganese", 54.938, 3, 6, "transition"),
+    (26, "Fe", "Iron", 55.845, 3, 7, "transition"),
+    (27, "Co", "Cobalt", 58.933, 3, 8, "transition"),
+    (28, "Ni", "Nickel", 58.693, 3, 9, "transition"),
+    (29, "Cu", "Copper", 63.546, 3, 10, "transition"),
+    (30, "Zn", "Zinc", 65.38, 3, 11, "transition"),
+    (31, "Ga", "Gallium", 69.723, 3, 12, "post"),
+    (32, "Ge", "Germanium", 72.630, 3, 13, "metalloid"),
+    (33, "As", "Arsenic", 74.922, 3, 14, "metalloid"),
+    (34, "Se", "Selenium", 78.971, 3, 15, "nonmetal"),
+    (35, "Br", "Bromine", 79.904, 3, 16, "halogen"),
+    (36, "Kr", "Krypton", 83.798, 3, 17, "noble"),
+    (37, "Rb", "Rubidium", 85.468, 4, 0, "alkali"),
+    (38, "Sr", "Strontium", 87.62, 4, 1, "alkaline"),
+    (39, "Y", "Yttrium", 88.906, 4, 2, "transition"),
+    (40, "Zr", "Zirconium", 91.224, 4, 3, "transition"),
+    (41, "Nb", "Niobium", 92.906, 4, 4, "transition"),
+    (42, "Mo", "Molybdenum", 95.95, 4, 5, "transition"),
+    (43, "Tc", "Technetium", 98.0, 4, 6, "transition"),
+    (44, "Ru", "Ruthenium", 101.07, 4, 7, "transition"),
+    (45, "Rh", "Rhodium", 102.91, 4, 8, "transition"),
+    (46, "Pd", "Palladium", 106.42, 4, 9, "transition"),
+    (47, "Ag", "Silver", 107.87, 4, 10, "transition"),
+    (48, "Cd", "Cadmium", 112.41, 4, 11, "transition"),
+    (49, "In", "Indium", 114.82, 4, 12, "post"),
+    (50, "Sn", "Tin", 118.71, 4, 13, "post"),
+    (51, "Sb", "Antimony", 121.76, 4, 14, "metalloid"),
+    (52, "Te", "Tellurium", 127.60, 4, 15, "metalloid"),
+    (53, "I", "Iodine", 126.90, 4, 16, "halogen"),
+    (54, "Xe", "Xenon", 131.29, 4, 17, "noble"),
+    (55, "Cs", "Cesium", 132.91, 5, 0, "alkali"),
+    (56, "Ba", "Barium", 137.33, 5, 1, "alkaline"),
+    (57, "La", "Lanthanum", 138.91, 8, 2, "lanthanide"),
+    (58, "Ce", "Cerium", 140.12, 8, 3, "lanthanide"),
+    (59, "Pr", "Praseodymium", 140.91, 8, 4, "lanthanide"),
+    (60, "Nd", "Neodymium", 144.24, 8, 5, "lanthanide"),
+    (61, "Pm", "Promethium", 145.0, 8, 6, "lanthanide"),
+    (62, "Sm", "Samarium", 150.36, 8, 7, "lanthanide"),
+    (63, "Eu", "Europium", 151.96, 8, 8, "lanthanide"),
+    (64, "Gd", "Gadolinium", 157.25, 8, 9, "lanthanide"),
+    (65, "Tb", "Terbium", 158.93, 8, 10, "lanthanide"),
+    (66, "Dy", "Dysprosium", 162.50, 8, 11, "lanthanide"),
+    (67, "Ho", "Holmium", 164.93, 8, 12, "lanthanide"),
+    (68, "Er", "Erbium", 167.26, 8, 13, "lanthanide"),
+    (69, "Tm", "Thulium", 168.93, 8, 14, "lanthanide"),
+    (70, "Yb", "Ytterbium", 173.05, 8, 15, "lanthanide"),
+    (71, "Lu", "Lutetium", 174.97, 8, 16, "lanthanide"),
+    (72, "Hf", "Hafnium", 178.49, 5, 3, "transition"),
+    (73, "Ta", "Tantalum", 180.95, 5, 4, "transition"),
+    (74, "W", "Tungsten", 183.84, 5, 5, "transition"),
+    (75, "Re", "Rhenium", 186.21, 5, 6, "transition"),
+    (76, "Os", "Osmium", 190.23, 5, 7, "transition"),
+    (77, "Ir", "Iridium", 192.22, 5, 8, "transition"),
+    (78, "Pt", "Platinum", 195.08, 5, 9, "transition"),
+    (79, "Au", "Gold", 196.97, 5, 10, "transition"),
+    (80, "Hg", "Mercury", 200.59, 5, 11, "transition"),
+    (81, "Tl", "Thallium", 204.38, 5, 12, "post"),
+    (82, "Pb", "Lead", 207.2, 5, 13, "post"),
+    (83, "Bi", "Bismuth", 208.98, 5, 14, "post"),
+    (84, "Po", "Polonium", 209.0, 5, 15, "post"),
+    (85, "At", "Astatine", 210.0, 5, 16, "halogen"),
+    (86, "Rn", "Radon", 222.0, 5, 17, "noble"),
+    (87, "Fr", "Francium", 223.0, 6, 0, "alkali"),
+    (88, "Ra", "Radium", 226.0, 6, 1, "alkaline"),
+    (89, "Ac", "Actinium", 227.0, 9, 2, "actinide"),
+    (90, "Th", "Thorium", 232.04, 9, 3, "actinide"),
+    (91, "Pa", "Protactinium", 231.04, 9, 4, "actinide"),
+    (92, "U", "Uranium", 238.03, 9, 5, "actinide"),
+    (93, "Np", "Neptunium", 237.0, 9, 6, "actinide"),
+    (94, "Pu", "Plutonium", 244.0, 9, 7, "actinide"),
+    (95, "Am", "Americium", 243.0, 9, 8, "actinide"),
+    (96, "Cm", "Curium", 247.0, 9, 9, "actinide"),
+    (97, "Bk", "Berkelium", 247.0, 9, 10, "actinide"),
+    (98, "Cf", "Californium", 251.0, 9, 11, "actinide"),
+    (99, "Es", "Einsteinium", 252.0, 9, 12, "actinide"),
+    (100, "Fm", "Fermium", 257.0, 9, 13, "actinide"),
+    (101, "Md", "Mendelevium", 258.0, 9, 14, "actinide"),
+    (102, "No", "Nobelium", 259.0, 9, 15, "actinide"),
+    (103, "Lr", "Lawrencium", 266.0, 9, 16, "actinide"),
+    (104, "Rf", "Rutherfordium", 267.0, 6, 3, "transition"),
+    (105, "Db", "Dubnium", 268.0, 6, 4, "transition"),
+    (106, "Sg", "Seaborgium", 269.0, 6, 5, "transition"),
+    (107, "Bh", "Bohrium", 270.0, 6, 6, "transition"),
+    (108, "Hs", "Hassium", 277.0, 6, 7, "transition"),
+    (109, "Mt", "Meitnerium", 278.0, 6, 8, "transition"),
+    (110, "Ds", "Darmstadtium", 281.0, 6, 9, "transition"),
+    (111, "Rg", "Roentgenium", 282.0, 6, 10, "transition"),
+    (112, "Cn", "Copernicium", 285.0, 6, 11, "transition"),
+    (113, "Nh", "Nihonium", 286.0, 6, 12, "post"),
+    (114, "Fl", "Flerovium", 289.0, 6, 13, "post"),
+    (115, "Mc", "Moscovium", 290.0, 6, 14, "post"),
+    (116, "Lv", "Livermorium", 293.0, 6, 15, "post"),
+    (117, "Ts", "Tennessine", 294.0, 6, 16, "halogen"),
+    (118, "Og", "Oganesson", 294.0, 6, 17, "noble"),
+]
+
+ELEMENT_CATEGORY_COLORS: dict[str, tuple[str, str]] = {
+    "alkali": ("#7F1D1D", "Alkali metal"),
+    "alkaline": ("#78350F", "Alkaline earth"),
+    "transition": ("#1E3A5F", "Transition metal"),
+    "post": ("#334155", "Post-transition"),
+    "metalloid": ("#134E4A", "Metalloid"),
+    "nonmetal": ("#14532D", "Reactive nonmetal"),
+    "halogen": ("#0E7490", "Halogen"),
+    "noble": ("#4C1D95", "Noble gas"),
+    "lanthanide": ("#581C87", "Lanthanide"),
+    "actinide": ("#701A75", "Actinide"),
+}
+
+STEM_CONSTANTS: list[tuple[str, str, str, str]] = [
+    ("Speed of light", "c", "2.9979 × 10⁸ m/s", "Physics"),
+    ("Planck's constant", "h", "6.6261 × 10⁻³⁴ J·s", "Physics"),
+    ("Reduced Planck", "ħ", "1.0546 × 10⁻³⁴ J·s", "Physics"),
+    ("Gravitational constant", "G", "6.6743 × 10⁻¹¹ N·m²/kg²", "Physics"),
+    ("Standard gravity", "g", "9.8067 m/s²", "Physics"),
+    ("Elementary charge", "e", "1.6022 × 10⁻¹⁹ C", "Physics"),
+    ("Electron mass", "mₑ", "9.1094 × 10⁻³¹ kg", "Physics"),
+    ("Proton mass", "mₚ", "1.6726 × 10⁻²⁷ kg", "Physics"),
+    ("Vacuum permittivity", "ε₀", "8.8542 × 10⁻¹² F/m", "Physics"),
+    ("Vacuum permeability", "μ₀", "4π × 10⁻⁷ H/m", "Physics"),
+    ("Coulomb constant", "kₑ", "8.9876 × 10⁹ N·m²/C²", "Physics"),
+    ("Stefan-Boltzmann", "σ", "5.6704 × 10⁻⁸ W/(m²·K⁴)", "Physics"),
+    ("Boltzmann constant", "k_B", "1.3806 × 10⁻²³ J/K", "Physics"),
+    ("Avogadro's number", "N_A", "6.0221 × 10²³ mol⁻¹", "Chemistry"),
+    ("Ideal gas constant", "R", "8.3145 J/(mol·K)  |  0.0821 L·atm/(mol·K)", "Chemistry"),
+    ("Faraday constant", "F", "96485 C/mol", "Chemistry"),
+    ("Bohr radius", "a₀", "5.2918 × 10⁻¹¹ m", "Chemistry"),
+    ("Rydberg constant", "R_∞", "1.0974 × 10⁷ m⁻¹", "Chemistry"),
+    ("Standard atm", "1 atm", "101325 Pa  =  760 mmHg  =  1.013 bar", "Chemistry"),
+    ("1 electron volt", "1 eV", "1.6022 × 10⁻¹⁹ J", "Physics"),
+    ("Atomic mass unit", "1 u", "1.6605 × 10⁻²⁷ kg  =  931.5 MeV/c²", "Chemistry"),
+]
+
+
+class PeriodicTableDialog(QDialog):
+    """Interactive 118-element Periodic Table with one-click slide card insertion."""
+
+    def __init__(self, parent: Optional[QWidget] = None, on_insert=None):
+        super().__init__(parent)
+        self.on_insert = on_insert
+        self.selected_element: Optional[tuple[int, str, str, float, int, int, str]] = PERIODIC_ELEMENTS[0]
+        self.setWindowTitle("Periodic Table of Elements")
+        self.resize(1040, 620)
+        self.setStyleSheet(WORKSPACE_STYLE)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 14, 18, 14)
+        root.setSpacing(10)
+
+        top = QHBoxLayout()
+        title = QLabel("Periodic Table  ·  118 Elements")
+        title.setObjectName("Brand")
+        top.addWidget(title)
+        top.addStretch(1)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Filter by name, symbol, or atomic number…")
+        self.search.setFixedWidth(280)
+        self.search.textChanged.connect(self._filter_elements)
+        top.addWidget(self.search)
+        root.addLayout(top)
+
+        grid_widget = QWidget()
+        grid = QGridLayout(grid_widget)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(3)
+        self.elem_buttons: list[tuple[tuple[int, str, str, float, int, int, str], QPushButton]] = []
+        for elem in PERIODIC_ELEMENTS:
+            z, sym, name, mass, row, col, cat = elem
+            bg, cat_label = ELEMENT_CATEGORY_COLORS.get(cat, ("#334155", cat))
+            btn = QPushButton(f"{z}\n{sym}")
+            btn.setFixedSize(50, 44)
+            btn.setToolTip(f"{z} {name} ({sym}) · {mass} u · {cat_label}")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setStyleSheet(
+                f"QPushButton {{ background: {bg}; color: #F8FAFC; border: 1px solid #475569; "
+                f"border-radius: 6px; padding: 1px; font-size: 11px; font-weight: 700; }}"
+                f"QPushButton:hover {{ border: 2px solid #48DDF0; }}"
+            )
+            btn.clicked.connect(lambda _=False, e=elem: self._select_element(e))
+            grid.addWidget(btn, row, col)
+            self.elem_buttons.append((elem, btn))
+        root.addWidget(grid_widget, 1)
+
+        info_bar = QFrame()
+        info_bar.setObjectName("Card")
+        info_layout = QHBoxLayout(info_bar)
+        info_layout.setContentsMargins(16, 10, 16, 10)
+        self.detail_label = QLabel()
+        self.detail_label.setStyleSheet("font-size: 14px; font-weight: 600; color: #F8FAFC;")
+        info_layout.addWidget(self.detail_label, 1)
+        insert_btn = QPushButton("Insert Element on Slide  →")
+        insert_btn.setObjectName("PrimaryButton")
+        insert_btn.clicked.connect(self._insert_selected)
+        info_layout.addWidget(insert_btn)
+        root.addWidget(info_bar)
+        self._select_element(PERIODIC_ELEMENTS[0])
+
+    def _select_element(self, elem) -> None:
+        self.selected_element = elem
+        z, sym, name, mass, _r, _c, cat = elem
+        _bg, cat_label = ELEMENT_CATEGORY_COLORS.get(cat, ("#334155", cat))
+        self.detail_label.setText(f"#{z}  ·  {name} ({sym})   |   Atomic Mass: {mass} u   |   Category: {cat_label}")
+
+    def _filter_elements(self, query: str) -> None:
+        q = query.strip().casefold()
+        for elem, btn in self.elem_buttons:
+            z, sym, name, _mass, _r, _c, cat = elem
+            match = not q or q in name.casefold() or q in sym.casefold() or q == str(z) or q in cat.casefold()
+            btn.setEnabled(match)
+            if not match:
+                btn.setStyleSheet("QPushButton { background: #151A24; color: #475569; border: 1px solid #1E293B; border-radius: 6px; padding: 1px; font-size: 11px; }")
+            else:
+                bg, _ = ELEMENT_CATEGORY_COLORS.get(cat, ("#334155", cat))
+                btn.setStyleSheet(
+                    f"QPushButton {{ background: {bg}; color: #F8FAFC; border: 1px solid #475569; "
+                    f"border-radius: 6px; padding: 1px; font-size: 11px; font-weight: 700; }}"
+                    f"QPushButton:hover {{ border: 2px solid #48DDF0; }}"
+                )
+
+    def _insert_selected(self) -> None:
+        if self.selected_element is None or not callable(self.on_insert):
+            return
+        z, sym, name, mass, _r, _c, cat = self.selected_element
+        _bg, cat_label = ELEMENT_CATEGORY_COLORS.get(cat, ("#334155", cat))
+        text = f"{z}  {sym}  —  {name}\nAtomic mass: {mass} u  ·  {cat_label}"
+        self.on_insert(text)
+        self.accept()
+
+
+class StemConstantsDialog(QDialog):
+    """Physics & Chemistry constants table + quick unit converter."""
+
+    def __init__(self, parent: Optional[QWidget] = None, on_insert=None):
+        super().__init__(parent)
+        self.on_insert = on_insert
+        self.setWindowTitle("STEM Constants & Unit Converter")
+        self.resize(700, 520)
+        self.setStyleSheet(WORKSPACE_STYLE)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 16)
+        root.setSpacing(10)
+
+        tabs = QTabWidget()
+
+        # Constants tab
+        const_tab = QWidget()
+        cl = QVBoxLayout(const_tab)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search constants (e.g. Planck, R, Avogadro, eV)…")
+        self.search.textChanged.connect(self._populate_constants)
+        cl.addWidget(self.search)
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["Constant", "Symbol", "Value", "Subject"])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        cl.addWidget(self.table, 1)
+        ins_btn = QPushButton("Insert Selected Constant on Slide  →")
+        ins_btn.setObjectName("PrimaryButton")
+        ins_btn.clicked.connect(self._insert_constant)
+        cl.addWidget(ins_btn)
+        tabs.addTab(const_tab, "Constants")
+
+        # Unit converter tab
+        conv_tab = QWidget()
+        cv = QVBoxLayout(conv_tab)
+        cv.setSpacing(12)
+        self.conv_type = QComboBox()
+        self.conv_type.addItems([
+            "Energy: eV → J",
+            "Energy: J → eV",
+            "Energy: cal → J",
+            "Temperature: °C → K",
+            "Temperature: K → °C",
+            "Temperature: °C → °F",
+            "Pressure: atm → Pa",
+            "Pressure: atm → mmHg",
+            "Angle: deg → rad",
+            "Angle: rad → deg",
+            "Speed: km/h → m/s",
+            "Speed: m/s → km/h",
+        ])
+        cv.addWidget(QLabel("Conversion"))
+        cv.addWidget(self.conv_type)
+        self.conv_input = QLineEdit("1.0")
+        cv.addWidget(QLabel("Input value"))
+        cv.addWidget(self.conv_input)
+        self.conv_result = QLabel("—")
+        self.conv_result.setStyleSheet("font-size: 20px; font-weight: 700; color: #48DDF0; padding: 14px;")
+        self.conv_result.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        cv.addWidget(self.conv_result)
+        self.conv_type.currentTextChanged.connect(self._convert)
+        self.conv_input.textChanged.connect(self._convert)
+        cv.addStretch(1)
+        tabs.addTab(conv_tab, "Unit Converter")
+
+        root.addWidget(tabs, 1)
+        self._populate_constants("")
+        self._convert()
+
+    def _populate_constants(self, query: str) -> None:
+        q = query.strip().casefold()
+        rows = [c for c in STEM_CONSTANTS if not q or any(q in field.casefold() for field in c)]
+        self.table.setRowCount(len(rows))
+        for r, (name, sym, val, subj) in enumerate(rows):
+            for c, text in enumerate((name, sym, val, subj)):
+                self.table.setItem(r, c, QTableWidgetItem(text))
+
+    def _insert_constant(self) -> None:
+        row = self.table.currentRow()
+        if row < 0 or not callable(self.on_insert):
+            return
+        name = self.table.item(row, 0).text()
+        sym = self.table.item(row, 1).text()
+        val = self.table.item(row, 2).text()
+        self.on_insert(f"{name}:  {sym} = {val}")
+        self.accept()
+
+    def _convert(self) -> None:
+        try:
+            v = float(self.conv_input.text().strip())
+        except ValueError:
+            self.conv_result.setText("Enter a valid number")
+            return
+        mode = self.conv_type.currentText()
+        ops = {
+            "Energy: eV → J": f"{v * 1.602176634e-19:.6g} J",
+            "Energy: J → eV": f"{v / 1.602176634e-19:.6g} eV",
+            "Energy: cal → J": f"{v * 4.184:.6g} J",
+            "Temperature: °C → K": f"{v + 273.15:.2f} K",
+            "Temperature: K → °C": f"{v - 273.15:.2f} °C",
+            "Temperature: °C → °F": f"{v * 9/5 + 32:.2f} °F",
+            "Pressure: atm → Pa": f"{v * 101325:.6g} Pa",
+            "Pressure: atm → mmHg": f"{v * 760:.6g} mmHg",
+            "Angle: deg → rad": f"{math.radians(v):.6g} rad",
+            "Angle: rad → deg": f"{math.degrees(v):.6g} °",
+            "Speed: km/h → m/s": f"{v / 3.6:.6g} m/s",
+            "Speed: m/s → km/h": f"{v * 3.6:.6g} km/h",
+        }
+        self.conv_result.setText(ops.get(mode, "—"))
+
+
+class FunctionPlotterDialog(QDialog):
+    """Offline matplotlib math/physics graph plotter styled for pitch-black slides."""
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setWindowTitle("Graph & Function Plotter")
+        self.resize(700, 560)
+        self.setStyleSheet(WORKSPACE_STYLE)
+        self.rendered_pixmap = QPixmap()
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 16)
+        root.setSpacing(10)
+
+        row = QHBoxLayout()
+        row.addWidget(QLabel("f(x) ="))
+        self.expr_input = QLineEdit("sin(x), cos(x)")
+        self.expr_input.setPlaceholderText("Comma-separated functions, e.g. x**2 - 2, sin(x)")
+        self.expr_input.returnPressed.connect(self.render_plot)
+        row.addWidget(self.expr_input, 1)
+        row.addWidget(QLabel("x min"))
+        self.xmin_input = QLineEdit("-6.28")
+        self.xmin_input.setFixedWidth(68)
+        row.addWidget(self.xmin_input)
+        row.addWidget(QLabel("x max"))
+        self.xmax_input = QLineEdit("6.28")
+        self.xmax_input.setFixedWidth(68)
+        row.addWidget(self.xmax_input)
+        plot_btn = QPushButton("Plot")
+        plot_btn.clicked.connect(self.render_plot)
+        row.addWidget(plot_btn)
+        root.addLayout(row)
+
+        self.preview = QLabel("Graph preview")
+        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview.setMinimumHeight(340)
+        self.preview.setStyleSheet("background: #000000; border: 1px solid #2B3445; border-radius: 12px;")
+        root.addWidget(self.preview, 1)
+
+        self.status_lbl = QLabel("Tip: use sin, cos, tan, exp, log, sqrt, pi, abs, and ** for powers.")
+        self.status_lbl.setObjectName("Muted")
+        root.addWidget(self.status_lbl)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(self.reject)
+        buttons.addWidget(cancel)
+        insert = QPushButton("Insert Graph on Slide  →")
+        insert.setObjectName("PrimaryButton")
+        insert.clicked.connect(self.accept)
+        buttons.addWidget(insert)
+        root.addLayout(buttons)
+
+        self.render_plot()
+
+    def render_plot(self) -> None:
+        try:
+            import numpy as np
+            from matplotlib.figure import Figure
+            from matplotlib.backends.backend_agg import FigureCanvasAgg
+            import io as _io
+
+            xmin = float(self.xmin_input.text().strip())
+            xmax = float(self.xmax_input.text().strip())
+            if xmax <= xmin:
+                raise ValueError("x max must be greater than x min.")
+            xs = np.linspace(xmin, xmax, 500)
+            safe_ns = {
+                "x": xs, "np": np, "sin": np.sin, "cos": np.cos, "tan": np.tan,
+                "exp": np.exp, "log": np.log, "sqrt": np.sqrt, "abs": np.abs,
+                "pi": np.pi, "e": np.e, "arcsin": np.arcsin, "arccos": np.arccos,
+                "arctan": np.arctan, "sinh": np.sinh, "cosh": np.cosh, "tanh": np.tanh,
+            }
+            fig = Figure(figsize=(7.2, 4.4), dpi=160)
+            fig.patch.set_facecolor("#000000")
+            ax = fig.add_subplot(111)
+            ax.set_facecolor("#000000")
+            palette = ["#38E8FF", "#FFE066", "#5CE69A", "#FF6B81", "#C09BFF", "#FFFFFF"]
+            exprs = [e.strip() for e in self.expr_input.text().split(",") if e.strip()]
+            if not exprs:
+                raise ValueError("Enter at least one function of x.")
+            for i, expr in enumerate(exprs):
+                ys = eval(expr, {"__builtins__": {}}, safe_ns)  # noqa: S307
+                ax.plot(xs, ys, color=palette[i % len(palette)], linewidth=2.4, label=f"y = {expr}")
+            ax.axhline(0, color="#64748B", linewidth=1.1)
+            ax.axvline(0, color="#64748B", linewidth=1.1)
+            ax.grid(True, color="#1E293B", linewidth=0.7, linestyle="--")
+            ax.tick_params(colors="#CBD5E1", labelsize=9)
+            for spine in ax.spines.values():
+                spine.set_color("#334155")
+            ax.legend(facecolor="#0F172A", edgecolor="#334155", labelcolor="#F8FAFC", fontsize=9)
+            fig.tight_layout(pad=1.2)
+            canvas = FigureCanvasAgg(fig)
+            canvas.draw()
+            buf = _io.BytesIO()
+            fig.savefig(buf, format="png", dpi=160, facecolor="#000000")
+            pm = QPixmap()
+            pm.loadFromData(buf.getvalue(), "PNG")
+            self.rendered_pixmap = pm
+            self.preview.setPixmap(
+                pm.scaled(
+                    max(320, self.preview.width() - 16),
+                    max(240, self.preview.height() - 16),
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            )
+            self.status_lbl.setStyleSheet("color: #5CE69A; font-size: 11px;")
+            self.status_lbl.setText(f"Plotted {len(exprs)} function(s) cleanly.")
+        except Exception as exc:
+            self.status_lbl.setStyleSheet("color: #FF6B81; font-size: 11px;")
+            self.status_lbl.setText(f"Plot error: {exc}")
+
+
+
 
 class PageScene(QGraphicsScene):
     """A page-sized scene with a locked background and local history."""
@@ -2670,6 +3159,9 @@ class SmoothCanvasView(QGraphicsView):
         self.setAttribute(Qt.WidgetAttribute.WA_TabletTracking, True)
 
         self.current_mode = "PEN"
+        self.pen_style = "FOUNTAIN"  # FOUNTAIN, BALLPOINT, BRUSH
+        self.highlighter_straight = False
+        self.laser_fade = True
         self.lasso_submode = "FREE"
         self.shape_submode = "RECT"
         self.pen_color = QColor("#FFFFFF")
@@ -2795,20 +3287,30 @@ class SmoothCanvasView(QGraphicsView):
     def make_pen(self) -> QPen:
         if self.current_mode == "LASER":
             laser_color = QColor(self.pen_color)
-            laser_color.setAlpha(245)
+            laser_color.setAlpha(250)
             return QPen(
                 laser_color,
-                max(2.5, self.pen_width),
+                max(3.0, self.pen_width),
                 Qt.PenStyle.SolidLine,
                 Qt.PenCapStyle.RoundCap,
                 Qt.PenJoinStyle.RoundJoin,
             )
         if self.current_mode == "HIGHLIGHTER":
             color = QColor(self.pen_color)
-            color.setAlpha(88)
+            color.setAlpha(92)
             return QPen(
                 color,
                 self.highlighter_width,
+                Qt.PenStyle.SolidLine,
+                Qt.PenCapStyle.FlatCap,
+                Qt.PenJoinStyle.RoundJoin,
+            )
+        if self.current_mode == "PENCIL":
+            color = QColor(self.pen_color)
+            color.setAlpha(198)
+            return QPen(
+                color,
+                max(1.2, self.pen_width * 0.85),
                 Qt.PenStyle.SolidLine,
                 Qt.PenCapStyle.RoundCap,
                 Qt.PenJoinStyle.RoundJoin,
@@ -2971,9 +3473,18 @@ class SmoothCanvasView(QGraphicsView):
             event.accept()
             return
 
-        if self.current_mode in ("LINE", "SHAPE", "RULER", "COMPASS"):
+        if self.current_mode in ("LINE", "SHAPE", "RULER", "COMPASS") or (
+            self.current_mode == "HIGHLIGHTER" and self.highlighter_straight
+        ):
             if self.points:
-                self.update_geometric_shape(self.points[0], scene_pos)
+                if self.current_mode == "HIGHLIGHTER":
+                    p = QPainterPath(self.points[0])
+                    p.lineTo(scene_pos)
+                    self.current_path = p
+                    if self.current_item:
+                        self.current_item.setPath(p)
+                else:
+                    self.update_geometric_shape(self.points[0], scene_pos)
             event.accept()
             return
 
@@ -3085,7 +3596,14 @@ class SmoothCanvasView(QGraphicsView):
 
             # Ignore an accidental zero-length click.
             if not self.current_path.isEmpty() and self.current_path.length() > 0.5:
-                scene.push_action("ADD", [self.current_item])
+                if self.current_mode == "LASER" and self.laser_fade:
+                    fading_item = self.current_item
+                    QTimer.singleShot(
+                        1600,
+                        lambda sc=scene, it=fading_item: sc.removeItem(it) if it and it.scene() is sc else None,
+                    )
+                else:
+                    scene.push_action("ADD", [self.current_item])
             else:
                 scene.removeItem(self.current_item)
 
@@ -3102,7 +3620,7 @@ class SmoothCanvasView(QGraphicsView):
         # tablet input through equivalent mouse events for tools that rely on
         # Graphics View's item selection/drag behavior (notably lasso); keep
         # native tablet events for pressure-sensitive ink below.
-        if self.current_mode not in {"PEN", "HIGHLIGHTER", "LASER"}:
+        if self.current_mode not in {"PEN", "PENCIL", "HIGHLIGHTER", "LASER"}:
             if event_type == QEvent.Type.TabletPress and event.button() == Qt.MouseButton.LeftButton:
                 self._tablet_mouse_routed = True
                 mouse_event = QMouseEvent(
@@ -3151,7 +3669,7 @@ class SmoothCanvasView(QGraphicsView):
                 event.modifiers(),
             )
             self.mousePressEvent(mouse_event)
-            if self.is_drawing and self.current_mode in {"PEN", "HIGHLIGHTER", "LASER"}:
+            if self.is_drawing and self.current_mode in {"PEN", "PENCIL", "HIGHLIGHTER", "LASER"}:
                 scene = self.current_page_scene()
                 if scene is not None:
                     if self.current_item is not None:
@@ -3187,8 +3705,22 @@ class SmoothCanvasView(QGraphicsView):
             pressure = max(0.08, min(1.0, float(event.pressure())))
             pressure = pressure * 0.30 + getattr(self, "_tablet_smoothed_pressure", pressure) * 0.70
             self._tablet_smoothed_pressure = pressure
-            base_width = self.highlighter_width if self.current_mode == "HIGHLIGHTER" else max(2.5, self.pen_width) if self.current_mode == "LASER" else self.pen_width
-            width = float(max(1, round(max(0.6, base_width * (0.25 + pressure * 0.75)))))
+            base_width = (
+                self.highlighter_width if self.current_mode == "HIGHLIGHTER"
+                else max(3.0, self.pen_width) if self.current_mode == "LASER"
+                else max(1.2, self.pen_width * 0.85) if self.current_mode == "PENCIL"
+                else self.pen_width
+            )
+            if self.current_mode == "PEN" and self.pen_style == "BALLPOINT":
+                width = float(max(1.0, base_width))
+            elif self.current_mode == "PEN" and self.pen_style == "BRUSH":
+                width = float(max(1, round(max(0.8, base_width * (0.20 + pressure * 1.45)))))
+            elif self.current_mode == "PENCIL":
+                width = float(max(1, round(max(0.6, base_width * (0.65 + pressure * 0.55)))))
+            elif self.current_mode == "HIGHLIGHTER":
+                width = float(max(2.0, base_width))
+            else:
+                width = float(max(1, round(max(0.6, base_width * (0.30 + pressure * 0.75)))))
             if scene is not None and (point - self._tablet_last_point).manhattanLength() >= 0.8:
                 self._stabilized_point = point
                 segment = self._tablet_segment_item
@@ -3241,7 +3773,15 @@ class SmoothCanvasView(QGraphicsView):
             self._tablet_active = False
             self.is_drawing = False
             if scene is not None and self._tablet_items:
-                scene.push_action("ADD", self._tablet_items)
+                if self.current_mode == "LASER" and self.laser_fade:
+                    fading_items = list(self._tablet_items)
+                    def _fade_tablet(sc=scene, items=fading_items):
+                        for fi in items:
+                            if fi.scene() is sc:
+                                sc.removeItem(fi)
+                    QTimer.singleShot(1600, _fade_tablet)
+                else:
+                    scene.push_action("ADD", self._tablet_items)
                 self.stroke_completed.emit()
             self._tablet_items = []
             self._tablet_points = []
@@ -3384,6 +3924,44 @@ class SmoothCanvasView(QGraphicsView):
             )
             path.addPolygon(polygon)
             path.closeSubpath()
+        elif self.shape_submode == "ARROW":
+            path.moveTo(start)
+            path.lineTo(end)
+            dx, dy = end.x() - start.x(), end.y() - start.y()
+            length = math.hypot(dx, dy)
+            if length > 8:
+                angle = math.atan2(dy, dx)
+                head_len = min(28.0, max(12.0, length * 0.25))
+                for side in (-0.45, 0.45):
+                    hx = end.x() - head_len * math.cos(angle + side)
+                    hy = end.y() - head_len * math.sin(angle + side)
+                    path.moveTo(end)
+                    path.lineTo(QPointF(hx, hy))
+        elif self.shape_submode == "AXES":
+            cx, cy = rect.left() + rect.width() * 0.14, rect.bottom() - rect.height() * 0.14
+            path.moveTo(rect.left(), cy)
+            path.lineTo(rect.right(), cy)
+            path.moveTo(cx, rect.bottom())
+            path.lineTo(cx, rect.top())
+            # Small arrowheads on +x and +y
+            path.moveTo(rect.right() - 12, cy - 8)
+            path.lineTo(rect.right(), cy)
+            path.lineTo(rect.right() - 12, cy + 8)
+            path.moveTo(cx - 8, rect.top() + 12)
+            path.lineTo(cx, rect.top())
+            path.lineTo(cx + 8, rect.top() + 12)
+        elif self.shape_submode == "BENZENE":
+            cx, cy = rect.center().x(), rect.center().y()
+            radius = max(14.0, min(rect.width(), rect.height()) / 2.0)
+            pts = [
+                QPointF(cx + radius * math.cos(math.radians(60 * k - 30)),
+                        cy + radius * math.sin(math.radians(60 * k - 30)))
+                for k in range(6)
+            ]
+            path.addPolygon(QPolygonF(pts))
+            path.closeSubpath()
+            inner = radius * 0.56
+            path.addEllipse(QRectF(cx - inner, cy - inner, inner * 2, inner * 2))
         self.current_path = path
         self.current_item.setPath(path)
 
@@ -3476,7 +4054,14 @@ class ShapeInspectorPopup(QWidget):
         layout.addWidget(self.size_slider)
 
         self.shape_buttons: dict[str, QPushButton] = {}
-        options = [("Rectangle", "RECT"), ("Circle", "CIRCLE"), ("Triangle", "TRIANGLE")]
+        options = [
+            ("Rect", "RECT"),
+            ("Circle", "CIRCLE"),
+            ("Tri", "TRIANGLE"),
+            ("Arrow", "ARROW"),
+            ("Axes", "AXES"),
+            ("Benzene", "BENZENE"),
+        ]
         for label, mode in options:
             button = QPushButton(label)
             button.setCheckable(True)
@@ -3484,7 +4069,7 @@ class ShapeInspectorPopup(QWidget):
             button.clicked.connect(lambda checked=False, selected=mode: self.set_shape(selected))
             layout.addWidget(button)
             self.shape_buttons[mode] = button
-        self.setFixedSize(410, 52)
+        self.setFixedSize(560, 42)
         self.hide()
 
     def set_shape(self, mode: str) -> None:
@@ -3814,6 +4399,14 @@ class NotebookWindow(QMainWindow):
         self.latex_top_btn.clicked.connect(self.open_latex_editor)
         top.addWidget(self.latex_top_btn)
 
+        self.stem_tools_btn = QPushButton("⚗  STEM")
+        self.stem_tools_btn.setObjectName("HeaderTogglePill")
+        self.stem_tools_btn.setFixedHeight(30)
+        self.stem_tools_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.stem_tools_btn.setToolTip("Periodic Table, Graph Plotter, Constants, Calculator, Ruler, Compass")
+        self.stem_tools_btn.clicked.connect(self.show_stem_tools_menu)
+        top.addWidget(self.stem_tools_btn)
+
         self.music_toggle_btn = QPushButton("♪")
         self.music_toggle_btn.setObjectName("HeaderIconBtn")
         self.music_toggle_btn.setFixedSize(30, 30)
@@ -3864,12 +4457,13 @@ class NotebookWindow(QMainWindow):
 
         tools = [
             ("PEN", "Pen", "P"),
-            ("HIGHLIGHTER", "Marker", "H"),
+            ("PENCIL", "Pencil", "C"),
+            ("HIGHLIGHTER", "Highlighter", "H"),
             ("LASER", "Laser", "Z"),
             ("ERASER", "Eraser", "E"),
             ("LINE", "Line", "I"),
             ("SHAPE", "Shapes", "S"),
-            ("LASSO", "Select", "L"),
+            ("LASSO", "Lasso select", "L"),
             ("TEXT", "Text box", "T"),
             ("LATEX", "LaTeX formula", "M"),
             ("IMAGE", "Insert image", ""),
@@ -3958,6 +4552,16 @@ class NotebookWindow(QMainWindow):
             painter.drawLine(QPointF(12, 52), QPointF(22, 49))
             painter.drawLine(QPointF(36, 17), QPointF(42, 11))
             painter.drawLine(QPointF(45, 20), QPointF(51, 14))
+        elif mode == "PENCIL":
+            path = QPainterPath(QPointF(15, 44))
+            path.lineTo(42, 17)
+            path.lineTo(48, 23)
+            path.lineTo(21, 50)
+            path.closeSubpath()
+            painter.drawPath(path)
+            painter.drawLine(QPointF(15, 44), QPointF(11, 53))
+            painter.drawLine(QPointF(11, 53), QPointF(21, 50))
+            painter.drawLine(QPointF(37, 22), QPointF(43, 28))
         elif mode == "HIGHLIGHTER":
             painter.save()
             painter.translate(32, 32)
@@ -4315,6 +4919,62 @@ class NotebookWindow(QMainWindow):
         y = self.canvas.height() - self.zoom_hud.height() - margin
         self.zoom_hud.move(max(10, x), max(10, y))
         self.zoom_hud.raise_()
+
+    def open_periodic_table(self) -> None:
+        dialog = PeriodicTableDialog(self, on_insert=self._insert_stem_text_card)
+        dialog.exec()
+
+    def open_stem_constants(self) -> None:
+        dialog = StemConstantsDialog(self, on_insert=self._insert_stem_text_card)
+        dialog.exec()
+
+    def open_function_plotter(self) -> None:
+        dialog = FunctionPlotterDialog(self)
+        if dialog.exec() == QDialog.DialogCode.Accepted and not dialog.rendered_pixmap.isNull():
+            self.add_image_to_page(dialog.rendered_pixmap)
+
+    def _insert_stem_text_card(self, text: str) -> None:
+        center = self.canvas.mapToScene(self.canvas.viewport().rect().center())
+        self.add_text_box(center, begin_edit=False, text=text)
+        self.schedule_document_save()
+
+    def show_stem_tools_menu(self) -> None:
+        menu = QMenu(self)
+        theme = THEMES[self.current_theme_name]
+        accent = str(theme["accent"])
+        menu.setStyleSheet(
+            f"QMenu {{ background: {theme['surface']}; color: {theme['text']}; border: 1px solid {theme['border']}; padding: 5px; }}"
+            f"QMenu::item {{ padding: 8px 20px; border-radius: 5px; }}"
+            f"QMenu::item:selected {{ background: {accent}; color: #0B161C; }}"
+            f"QMenu::separator {{ height: 1px; background: {theme['border']}; margin: 4px 8px; }}"
+        )
+        latex_act = menu.addAction("∑  LaTeX Formula Studio     M")
+        plot_act = menu.addAction("∿  Graph / Function Plotter…")
+        ptable_act = menu.addAction("⚛  Periodic Table (118 Elements)…")
+        const_act = menu.addAction("⚡  Constants & Unit Converter…")
+        menu.addSeparator()
+        calc_act = menu.addAction("⊞  Scientific Calculator…")
+        ruler_act = menu.addAction("📏  Ruler / Scale")
+        compass_act = menu.addAction("◯  Compass")
+        chosen = menu.exec(self.stem_tools_btn.mapToGlobal(self.stem_tools_btn.rect().bottomLeft()))
+        if chosen == latex_act:
+            self.open_latex_editor()
+        elif chosen == plot_act:
+            self.open_function_plotter()
+        elif chosen == ptable_act:
+            self.open_periodic_table()
+        elif chosen == const_act:
+            self.open_stem_constants()
+        elif chosen == calc_act:
+            if self.calculator_dialog is None:
+                self.calculator_dialog = CalculatorDialog(self, THEMES[self.current_theme_name])
+            self.calculator_dialog.show()
+            self.calculator_dialog.raise_()
+            self.calculator_dialog.activateWindow()
+        elif chosen == ruler_act:
+            self.select_auxiliary_tool("RULER")
+        elif chosen == compass_act:
+            self.select_auxiliary_tool("COMPASS")
 
     def open_latex_editor(self) -> None:
         scene = self.canvas.current_page_scene()
@@ -5131,12 +5791,13 @@ class NotebookWindow(QMainWindow):
     def current_mode_label(self) -> str:
         labels = {
             "PEN": "Pen tool",
+            "PENCIL": "Pencil tool",
             "HIGHLIGHTER": "Highlighter tool",
-            "LASER": "Laser tool",
+            "LASER": "Laser pointer",
             "ERASER": "Eraser tool",
             "LINE": "Line tool",
             "SHAPE": "Shape tool",
-            "LASSO": "Selection tool",
+            "LASSO": "Lasso select",
             "TEXT": "Text box tool",
             "RULER": "Ruler / scale",
             "COMPASS": "Compass",
@@ -5195,24 +5856,27 @@ class NotebookWindow(QMainWindow):
         self.stroke_value_label = None
         self.shape_inspector.hide()
 
-        if mode_id in ("PEN", "HIGHLIGHTER", "LASER"):
+        if mode_id == "PEN":
+            for label, style in (("Fountain", "FOUNTAIN"), ("Ballpoint", "BALLPOINT"), ("Brush", "BRUSH")):
+                btn = QPushButton(label)
+                btn.setCheckable(True)
+                btn.setChecked(self.canvas.pen_style == style)
+                btn.clicked.connect(lambda _=False, st=style: self.set_pen_style(st))
+                self.sub_options_widget.sub_layout.addWidget(btn)
+
             title = QLabel("SIZE")
             title.setObjectName("PanelHeading")
             self.sub_options_widget.sub_layout.addWidget(title)
-            current = (
-                self.canvas.highlighter_width / 6.0
-                if mode_id == "HIGHLIGHTER"
-                else self.canvas.pen_width
-            )
-            self.stroke_value_label = QLabel(f"{round(current)} px")
-            self.stroke_value_label.setMinimumWidth(34)
+            current = self.canvas.pen_width
+            self.stroke_value_label = QLabel(f"{round(current)}")
+            self.stroke_value_label.setMinimumWidth(20)
             self.sub_options_widget.sub_layout.addWidget(self.stroke_value_label)
             slider = QSlider(Qt.Orientation.Horizontal)
             slider.setRange(1, 20)
             slider.setValue(max(1, min(20, round(current))))
             slider.valueChanged.connect(self.on_size_changed)
             self.stroke_slider = slider
-            slider.setFixedWidth(92)
+            slider.setFixedWidth(74)
             self.sub_options_widget.sub_layout.addWidget(slider)
 
             smooth_title = QLabel("SMOOTH")
@@ -5225,12 +5889,89 @@ class NotebookWindow(QMainWindow):
             smooth_slider = QSlider(Qt.Orientation.Horizontal)
             smooth_slider.setRange(0, 90)
             smooth_slider.setValue(smooth_pct)
-            smooth_slider.setFixedWidth(74)
-            smooth_slider.setToolTip("Stroke stabilization & ink smoothness (0% raw · 90% calligraphy smooth)")
+            smooth_slider.setFixedWidth(64)
+            smooth_slider.setToolTip("Stroke stabilization & ink smoothness")
             smooth_slider.valueChanged.connect(self.on_stabilization_changed)
             self.sub_options_widget.sub_layout.addWidget(smooth_slider)
 
+            self.sub_options_widget.setFixedSize(560, 42)
+            self.sub_options_widget.show()
+
+        elif mode_id == "PENCIL":
+            title = QLabel("PENCIL")
+            title.setObjectName("PanelHeading")
+            self.sub_options_widget.sub_layout.addWidget(title)
+            current = self.canvas.pen_width
+            self.stroke_value_label = QLabel(f"{round(current)} px")
+            self.stroke_value_label.setMinimumWidth(34)
+            self.sub_options_widget.sub_layout.addWidget(self.stroke_value_label)
+            slider = QSlider(Qt.Orientation.Horizontal)
+            slider.setRange(1, 20)
+            slider.setValue(max(1, min(20, round(current))))
+            slider.valueChanged.connect(self.on_size_changed)
+            self.stroke_slider = slider
+            slider.setFixedWidth(92)
+            self.sub_options_widget.sub_layout.addWidget(slider)
+            smooth_title = QLabel("SMOOTH")
+            smooth_title.setObjectName("PanelHeading")
+            self.sub_options_widget.sub_layout.addWidget(smooth_title)
+            smooth_pct = round(self.canvas.stroke_stabilization * 100)
+            self.smooth_value_label = QLabel(f"{smooth_pct}%")
+            self.smooth_value_label.setMinimumWidth(30)
+            self.sub_options_widget.sub_layout.addWidget(self.smooth_value_label)
+            smooth_slider = QSlider(Qt.Orientation.Horizontal)
+            smooth_slider.setRange(0, 90)
+            smooth_slider.setValue(smooth_pct)
+            smooth_slider.setFixedWidth(68)
+            smooth_slider.valueChanged.connect(self.on_stabilization_changed)
+            self.sub_options_widget.sub_layout.addWidget(smooth_slider)
             self.sub_options_widget.setFixedSize(415, 42)
+            self.sub_options_widget.show()
+
+        elif mode_id == "HIGHLIGHTER":
+            title = QLabel("SIZE")
+            title.setObjectName("PanelHeading")
+            self.sub_options_widget.sub_layout.addWidget(title)
+            current = self.canvas.highlighter_width / 6.0
+            self.stroke_value_label = QLabel(f"{round(current)} px")
+            self.stroke_value_label.setMinimumWidth(34)
+            self.sub_options_widget.sub_layout.addWidget(self.stroke_value_label)
+            slider = QSlider(Qt.Orientation.Horizontal)
+            slider.setRange(1, 20)
+            slider.setValue(max(1, min(20, round(current))))
+            slider.valueChanged.connect(self.on_size_changed)
+            self.stroke_slider = slider
+            slider.setFixedWidth(96)
+            self.sub_options_widget.sub_layout.addWidget(slider)
+            straight_btn = QPushButton("Straight line")
+            straight_btn.setCheckable(True)
+            straight_btn.setChecked(self.canvas.highlighter_straight)
+            straight_btn.clicked.connect(lambda checked=False: setattr(self.canvas, "highlighter_straight", checked))
+            self.sub_options_widget.sub_layout.addWidget(straight_btn)
+            self.sub_options_widget.setFixedSize(330, 42)
+            self.sub_options_widget.show()
+
+        elif mode_id == "LASER":
+            title = QLabel("LASER")
+            title.setObjectName("PanelHeading")
+            self.sub_options_widget.sub_layout.addWidget(title)
+            fade_btn = QPushButton("Auto-fade")
+            fade_btn.setCheckable(True)
+            fade_btn.setChecked(self.canvas.laser_fade)
+            fade_btn.clicked.connect(lambda checked=False: setattr(self.canvas, "laser_fade", checked))
+            self.sub_options_widget.sub_layout.addWidget(fade_btn)
+            current = self.canvas.pen_width
+            self.stroke_value_label = QLabel(f"{round(current)} px")
+            self.stroke_value_label.setMinimumWidth(34)
+            self.sub_options_widget.sub_layout.addWidget(self.stroke_value_label)
+            slider = QSlider(Qt.Orientation.Horizontal)
+            slider.setRange(1, 20)
+            slider.setValue(max(1, min(20, round(current))))
+            slider.valueChanged.connect(self.on_size_changed)
+            self.stroke_slider = slider
+            slider.setFixedWidth(88)
+            self.sub_options_widget.sub_layout.addWidget(slider)
+            self.sub_options_widget.setFixedSize(330, 42)
             self.sub_options_widget.show()
 
         elif mode_id == "ERASER":
@@ -5259,12 +6000,26 @@ class NotebookWindow(QMainWindow):
                 button.setChecked(self.canvas.lasso_submode == submode)
                 button.clicked.connect(lambda checked=False, selected=submode: self.set_lasso_submode(selected))
                 self.sub_options_widget.sub_layout.addWidget(button)
-            self.sub_options_widget.setFixedSize(230, 42)
+            del_btn = QPushButton("Delete")
+            del_btn.setToolTip("Delete selected items (Del)")
+            del_btn.clicked.connect(self.canvas.delete_selected_items)
+            self.sub_options_widget.sub_layout.addWidget(del_btn)
+            self.sub_options_widget.setFixedSize(315, 42)
             self.sub_options_widget.show()
 
         elif mode_id == "SHAPE":
             self.shape_inspector.size_slider.setValue(max(1, min(20, round(self.canvas.pen_width))))
             self.shape_inspector.show()
+
+    def set_pen_style(self, style: str) -> None:
+        self.canvas.pen_style = style
+        style_labels = {"FOUNTAIN": "Fountain", "BALLPOINT": "Ballpoint", "BRUSH": "Brush"}
+        for index in range(self.sub_options_widget.sub_layout.count()):
+            item = self.sub_options_widget.sub_layout.itemAt(index)
+            w = item.widget() if item else None
+            if isinstance(w, QPushButton) and w.text() in style_labels.values():
+                w.setChecked(w.text() == style_labels.get(style))
+        self.statusBar().showMessage(f"Pen style: {style_labels.get(style, style)}", 2500)
 
     def on_stabilization_changed(self, value: int) -> None:
         self.canvas.stroke_stabilization = max(0.0, min(0.9, value / 100.0))
@@ -6662,6 +7417,7 @@ class NotebookWindow(QMainWindow):
             ("F11", self.toggle_focus_mode),
             ("Escape", lambda: self.toggle_focus_mode(False)),
             ("P", lambda: self.select_tool("PEN")),
+            ("C", lambda: self.select_tool("PENCIL")),
             ("H", lambda: self.select_tool("HIGHLIGHTER")),
             ("Z", lambda: self.select_tool("LASER")),
             ("E", lambda: self.select_tool("ERASER")),
