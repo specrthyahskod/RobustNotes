@@ -17,7 +17,7 @@ a = Analysis(
     # Pillow is optional with the OCR stack. Do not silently freeze the
     # developer machine's version into the base app; OCR users install the
     # security-current version from ocr-requirements.txt.
-    excludes=["torch", "transformers", "faster_whisper", "cv2", "numpy", "PIL", "pandas", "scipy", "matplotlib"],
+    excludes=["torch", "transformers", "faster_whisper", "cv2", "PIL", "pandas", "scipy"],
     noarchive=False,
     optimize=1,
 )

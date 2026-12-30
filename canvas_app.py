@@ -5,6 +5,7 @@ import ast
 import base64
 import ctypes
 import hashlib
+import hmac
 import os
 import html
 import io
@@ -32,7 +33,7 @@ from typing import Any, Optional, Sequence, TypedDict, cast
 from urllib.parse import urlencode, urlparse
 
 
-APP_VERSION = "0.3.1"
+APP_VERSION = "0.4.0"
 UPDATE_REPOSITORY = "specrthyahskod/RobustNotes"
 
 
@@ -252,6 +253,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSlider,
+    QSpinBox,
     QStackedWidget,
     QTabWidget,
     QTableWidget,
@@ -323,7 +325,7 @@ def release_version_tuple(value: str) -> tuple[int, ...]:
 
 
 class UpdateCheckWorker(QThread):
-    update_available = Signal(str, str, str)
+    update_available = Signal(str, str, str, str)
     up_to_date = Signal()
     request_failed = Signal(str)
 
@@ -349,18 +351,29 @@ class UpdateCheckWorker(QThread):
             if not isinstance(assets, list):
                 raise RuntimeError("The latest release has an invalid asset list.")
             expected_installer = f"robustnotes-setup-{tag.removeprefix('v').removeprefix('V')}.exe".casefold()
+            expected_checksum = f"{expected_installer}.sha256"
+            installer_url = ""
+            installer_digest = ""
+            checksum_url = ""
             for asset in assets:
                 if not isinstance(asset, dict):
                     continue
                 name = str(asset.get("name", ""))
                 url = str(asset.get("browser_download_url", ""))
-                if name.casefold() == expected_installer:
+                low_name = name.casefold()
+                if low_name == expected_installer:
                     parsed = urlparse(url)
                     if parsed.scheme != "https" or parsed.hostname != "github.com":
                         raise RuntimeError("The release installer URL is not a trusted GitHub URL.")
-                    digest = str(asset.get("digest", ""))
-                    self.update_available.emit(tag, url, digest)
-                    return
+                    installer_url = url
+                    installer_digest = str(asset.get("digest", ""))
+                elif low_name == expected_checksum:
+                    parsed = urlparse(url)
+                    if parsed.scheme == "https" and parsed.hostname == "github.com":
+                        checksum_url = url
+            if installer_url:
+                self.update_available.emit(tag, installer_url, installer_digest, checksum_url)
+                return
             raise RuntimeError(
                 f"The latest release must include the matching installer asset {expected_installer}."
             )
@@ -370,13 +383,32 @@ class UpdateCheckWorker(QThread):
 
 class UpdateDownloadWorker(QThread):
     installer_ready = Signal(str)
+    progress = Signal(int)
     request_failed = Signal(str)
 
-    def __init__(self, version: str, url: str, expected_digest: str):
+    def __init__(self, version: str, url: str, expected_digest: str, checksum_url: str = ""):
         super().__init__()
         self.version = version
         self.url = url
         self.expected_digest = expected_digest
+        self.checksum_url = checksum_url
+
+    def _resolve_expected_sha256(self) -> str:
+        if self.checksum_url:
+            sha_req = urllib.request.Request(
+                self.checksum_url,
+                headers={"Accept": "text/plain", "User-Agent": "RobustNotes-Updater"},
+            )
+            with urllib.request.urlopen(sha_req, timeout=20) as resp:
+                text = resp.read(4096).decode("utf-8", errors="ignore")
+            match = re.search(r"\b([a-fA-F0-9]{64})\b", text)
+            if match:
+                return match.group(1).lower()
+        if self.expected_digest:
+            algorithm, separator, expected = self.expected_digest.partition(":")
+            if separator and algorithm.casefold() == "sha256" and re.fullmatch(r"[a-fA-F0-9]{64}", expected.strip()):
+                return expected.strip().lower()
+        return ""
 
     def run(self) -> None:
         safe_version = re.sub(r"[^0-9A-Za-z.-]", "", self.version)
@@ -386,6 +418,12 @@ class UpdateDownloadWorker(QThread):
         )
         retryable_http_statuses = {408, 425, 429, 500, 502, 503, 504}
         last_error: Exception = RuntimeError("The installer download did not complete.")
+
+        try:
+            expected_sha256 = self._resolve_expected_sha256()
+        except Exception as error:
+            expected_sha256 = ""
+            last_error = error
 
         for attempt in range(4):
             temporary_path = ""
@@ -405,7 +443,7 @@ class UpdateDownloadWorker(QThread):
                         temporary_path = output.name
                         first_bytes = b""
                         total = 0
-                        while chunk := response.read(1024 * 1024):
+                        while chunk := response.read(1024 * 128):
                             total += len(chunk)
                             if total > 1024**3:
                                 raise RuntimeError("The installer file exceeds the 1 GB safety limit.")
@@ -413,16 +451,17 @@ class UpdateDownloadWorker(QThread):
                                 first_bytes = chunk[:2]
                             digest.update(chunk)
                             output.write(chunk)
+                            if content_length > 0:
+                                self.progress.emit(min(99, int((total / content_length) * 100)))
                 if content_length and total != content_length:
                     raise ConnectionError(
                         f"The installer download was incomplete ({total} of {content_length} bytes)."
                     )
                 if first_bytes != b"MZ":
                     raise RuntimeError("The downloaded file is not a Windows installer.")
-                if self.expected_digest:
-                    algorithm, separator, expected = self.expected_digest.partition(":")
-                    if separator and algorithm.casefold() == "sha256" and digest.hexdigest().casefold() != expected.casefold():
-                        raise RuntimeError("The installer checksum does not match the GitHub release metadata.")
+                if expected_sha256 and not hmac.compare_digest(digest.hexdigest().lower(), expected_sha256):
+                    raise RuntimeError("The installer checksum does not match the GitHub release metadata.")
+                self.progress.emit(100)
                 ready_path = temporary_path
                 temporary_path = ""
                 self.installer_ready.emit(ready_path)
@@ -1245,6 +1284,14 @@ class FunkwhaleMusicPlayerDialog(QDialog):
         playlist_label.setObjectName("SmallSectionLabel")
         playlist_row.addWidget(playlist_label)
         playlist_row.addStretch(1)
+        self.remove_track_button = QPushButton("Remove")
+        self.remove_track_button.setToolTip("Remove the selected track from the queue")
+        self.remove_track_button.clicked.connect(self.remove_selected_track)
+        playlist_row.addWidget(self.remove_track_button)
+        self.clear_queue_button = QPushButton("Clear")
+        self.clear_queue_button.setToolTip("Clear all tracks from the queue")
+        self.clear_queue_button.clicked.connect(self.clear_queue)
+        playlist_row.addWidget(self.clear_queue_button)
         self.save_playlist_button = QPushButton("Save playlist")
         self.save_playlist_button.clicked.connect(self.save_playlist)
         playlist_row.addWidget(self.save_playlist_button)
@@ -1323,12 +1370,15 @@ class FunkwhaleMusicPlayerDialog(QDialog):
         self.repeat_button.toggled.connect(lambda checked: setattr(self, "_repeat", checked))
         transport.addWidget(self.repeat_button)
         transport.addStretch(1)
-        volume_label = QLabel("Volume")
-        volume_label.setObjectName("Muted")
-        transport.addWidget(volume_label)
+        self.mute_button = QPushButton("♪")
+        self.mute_button.setCheckable(True)
+        self.mute_button.setFixedWidth(34)
+        self.mute_button.setToolTip("Mute / unmute audio")
+        self.mute_button.toggled.connect(self.toggle_mute)
+        transport.addWidget(self.mute_button)
         self.volume_slider = QSlider(Qt.Orientation.Horizontal)
         self.volume_slider.setRange(0, 100)
-        self.volume_slider.setFixedWidth(105)
+        self.volume_slider.setFixedWidth(96)
         raw_saved_volume = settings.value("musicVolume", 0.45)
         try:
             if isinstance(raw_saved_volume, bool) or not isinstance(raw_saved_volume, (int, float, str)):
@@ -1338,8 +1388,13 @@ class FunkwhaleMusicPlayerDialog(QDialog):
                 raise ValueError("Saved volume is not finite")
         except (TypeError, ValueError, OverflowError):
             saved_volume = 0.45
-        self.volume_slider.setValue(round(max(0.0, min(1.0, saved_volume)) * 100))
+        initial_vol = round(max(0.0, min(1.0, saved_volume)) * 100)
+        self.volume_slider.setValue(initial_vol)
         transport.addWidget(self.volume_slider)
+        self.volume_percent_label = QLabel(f"{initial_vol}%")
+        self.volume_percent_label.setObjectName("Muted")
+        self.volume_percent_label.setMinimumWidth(34)
+        transport.addWidget(self.volume_percent_label)
         self.stop_button = QPushButton("Stop")
         self.stop_button.setToolTip("Stop playback")
         self.stop_button.clicked.connect(self.stop_playback)
@@ -1434,6 +1489,34 @@ class FunkwhaleMusicPlayerDialog(QDialog):
         self.render_queue()
         if self.queue:
             self.connection_status.setText(f"{len(self.queue)} track(s) in your local queue")
+
+    def remove_selected_track(self):
+        row = self.song_list.currentRow()
+        if not (0 <= row < len(self.queue)):
+            return
+        removing_current = row == self.current_index
+        self.queue.pop(row)
+        if removing_current:
+            self.stop_playback()
+            self.current_index = -1
+        elif row < self.current_index:
+            self.current_index -= 1
+        self.render_queue()
+        self.connection_status.setText(f"{len(self.queue)} track(s) in queue")
+
+    def clear_queue(self):
+        if not self.queue:
+            return
+        self.stop_playback()
+        self.queue.clear()
+        self.current_index = -1
+        self.render_queue()
+        self.connection_status.setText("Queue cleared")
+
+    def toggle_mute(self, muted: bool):
+        if self.audio_output is not None:
+            self.audio_output.setMuted(muted)
+        self.mute_button.setText("×" if muted else "♪")
 
     def render_queue(self):
         self.song_list.clear()
@@ -1598,9 +1681,12 @@ class FunkwhaleMusicPlayerDialog(QDialog):
             self.player.setPosition(self.position_slider.value())
 
     def set_volume(self, value: int):
+        clamped = max(0, min(100, value))
         if self.audio_output is not None:
-            self.audio_output.setVolume(max(0, min(100, value)) / 100.0)
-        self.settings.setValue("musicVolume", max(0, min(100, value)) / 100.0)
+            self.audio_output.setVolume(clamped / 100.0)
+        if hasattr(self, "volume_percent_label"):
+            self.volume_percent_label.setText(f"{clamped}%")
+        self.settings.setValue("musicVolume", clamped / 100.0)
 
     def toggle_focus_session(self):
         if self.focus_timer.isActive():
@@ -1637,7 +1723,13 @@ class FunkwhaleMusicPlayerDialog(QDialog):
     def configure_connection(self):
         dialog = QDialog(self)
         dialog.setWindowTitle("Connect to Funkwhale")
+        dialog.setStyleSheet(WORKSPACE_STYLE)
         form = QVBoxLayout(dialog)
+        form.setContentsMargins(22, 20, 22, 18)
+        form.setSpacing(10)
+        heading = QLabel("Funkwhale Pod Connection")
+        heading.setObjectName("Brand")
+        form.addWidget(heading)
         form.addWidget(QLabel("Pod address (for example, https://demo.funkwhale.audio)"))
         server_input = QLineEdit(self.server_url)
         server_input.setPlaceholderText("https://your-funkwhale-pod.example")
@@ -1645,12 +1737,14 @@ class FunkwhaleMusicPlayerDialog(QDialog):
         form.addWidget(QLabel("Funkwhale username"))
         username_input = QLineEdit(self.username)
         form.addWidget(username_input)
-        form.addWidget(QLabel("Subsonic API password (request one in your Funkwhale account settings)"))
+        form.addWidget(QLabel("Subsonic API password (generated in Funkwhale account settings)"))
         password_input = QLineEdit()
         password_input.setEchoMode(QLineEdit.EchoMode.Password)
         password_input.setPlaceholderText("Only held in memory for this session")
         form.addWidget(password_input)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        save_btn = buttons.addButton("Connect  →", QDialogButtonBox.ButtonRole.AcceptRole)
+        save_btn.setObjectName("PrimaryButton")
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         form.addWidget(buttons)
@@ -2000,6 +2094,448 @@ class ResizablePixmapItem(QGraphicsPixmapItem):
         super().hoverLeaveEvent(event)
 
 
+# ---------------------------------------------------------------------------
+# Offline LaTeX rendering & STEM Formula Studio
+# ---------------------------------------------------------------------------
+
+STEM_LATEX_SNIPPETS: dict[str, list[tuple[str, str]]] = {
+    "Physics": [
+        ("Newton's 2nd Law", r"\vec{F} = m\vec{a}"),
+        ("Kinetic Energy", r"K = \frac{1}{2}mv^2"),
+        ("Work-Energy", r"W = \Delta K = \int \vec{F}\cdot d\vec{r}"),
+        ("Kinematics", r"v^2 = u^2 + 2as"),
+        ("Gravitation", r"F = G\frac{m_1 m_2}{r^2}"),
+        ("Coulomb's Law", r"F = \frac{1}{4\pi\varepsilon_0}\frac{q_1 q_2}{r^2}"),
+        ("Ohm / Power", r"P = VI = I^2R = \frac{V^2}{R}"),
+        ("Lorentz Force", r"\vec{F} = q(\vec{E} + \vec{v}\times\vec{B})"),
+        ("Gauss's Law", r"\oint \vec{E}\cdot d\vec{A} = \frac{Q_{\mathrm{enc}}}{\varepsilon_0}"),
+        ("Faraday's Law", r"\mathcal{E} = -\frac{d\Phi_B}{dt}"),
+        ("Schrödinger", r"i\hbar\frac{\partial\psi}{\partial t} = \hat{H}\psi"),
+        ("Relativity", r"E^2 = (pc)^2 + (m_0 c^2)^2"),
+        ("de Broglie", r"\lambda = \frac{h}{p} = \frac{h}{mv}"),
+        ("Snell's Law", r"n_1 \sin\theta_1 = n_2 \sin\theta_2"),
+        ("Wave Equation", r"v = f\lambda = \frac{\omega}{k}"),
+        ("Thermodynamics", r"\Delta U = Q - W"),
+    ],
+    "Chemistry": [
+        ("Ideal Gas Law", r"PV = nRT"),
+        ("Gibbs Free Energy", r"\Delta G = \Delta H - T\Delta S"),
+        ("Equilibrium", r"K_c = \frac{[C]^c[D]^d}{[A]^a[B]^b}"),
+        ("pH Definition", r"\mathrm{pH} = -\log_{10}[\mathrm{H}^+]"),
+        ("Henderson-Hasselbalch", r"\mathrm{pH} = \mathrm{p}K_a + \log\frac{[\mathrm{A}^-]}{[\mathrm{HA}]}"),
+        ("Nernst Equation", r"E = E^\circ - \frac{RT}{nF}\ln Q"),
+        ("Arrhenius", r"k = A e^{-E_a / RT}"),
+        ("First-Order Kinetics", r"\ln[A] = \ln[A]_0 - kt"),
+        ("Half-Life (1st)", r"t_{1/2} = \frac{\ln 2}{k}"),
+        ("Reaction Arrow", r"2\mathrm{H}_2 + \mathrm{O}_2 \rightarrow 2\mathrm{H}_2\mathrm{O}"),
+        ("Equilibrium Arrow", r"\mathrm{N}_2 + 3\mathrm{H}_2 \rightleftharpoons 2\mathrm{NH}_3"),
+        ("Acid-Base", r"\mathrm{HA} + \mathrm{H}_2\mathrm{O} \rightleftharpoons \mathrm{H}_3\mathrm{O}^+ + \mathrm{A}^-"),
+        ("Heat Capacity", r"q = mc\Delta T"),
+        ("Bohr Energy", r"E_n = -\frac{13.6}{n^2}\;\mathrm{eV}"),
+        ("Rate Law", r"r = k[A]^m[B]^n"),
+        ("Molality / Molarity", r"M = \frac{n_{\mathrm{solute}}}{V_{\mathrm{solution}}}"),
+    ],
+    "Mathematics": [
+        ("Quadratic Formula", r"x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}"),
+        ("Derivative", r"\frac{d}{dx}\left(f(x)\right) = \lim_{h\to 0}\frac{f(x+h)-f(x)}{h}"),
+        ("Definite Integral", r"\int_{a}^{b} f(x)\,dx = F(b) - F(a)"),
+        ("Taylor Series", r"f(x) = \sum_{n=0}^{\infty} \frac{f^{(n)}(a)}{n!}(x-a)^n"),
+        ("Euler's Identity", r"e^{i\pi} + 1 = 0"),
+        ("Gaussian Integral", r"\int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}"),
+        ("Trig Identity", r"\sin^2\theta + \cos^2\theta = 1"),
+        ("Chain Rule", r"\frac{dy}{dx} = \frac{dy}{du}\cdot\frac{du}{dx}"),
+        ("Integration by Parts", r"\int u\,dv = uv - \int v\,du"),
+        ("Binomial Theorem", r"(a+b)^n = \sum_{k=0}^{n} \binom{n}{k} a^{n-k}b^k"),
+        ("2×2 Matrix", r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}"),
+        ("Determinant", r"\det(A) = ad - bc"),
+        ("Dot Product", r"\vec{a}\cdot\vec{b} = |\vec{a}||\vec{b}|\cos\theta"),
+        ("Normal Dist.", r"f(x) = \frac{1}{\sigma\sqrt{2\pi}}e^{-\frac{1}{2}\left(\frac{x-\mu}{\sigma}\right)^2}"),
+        ("Limit", r"\lim_{x \to 0} \frac{\sin x}{x} = 1"),
+        ("Geometric Series", r"\sum_{n=0}^{\infty} ar^n = \frac{a}{1-r}\quad (|r|<1)"),
+    ],
+}
+
+STEM_SUBJECT_COLORS: dict[str, str] = {
+    "Physics": "#48DDF0",
+    "Chemistry": "#62D6A5",
+    "Mathematics": "#B69CFF",
+    "General": "#94A3B8",
+}
+
+
+def render_latex_to_pixmap(
+    latex: str,
+    color: str = "#1A2433",
+    font_size: int = 24,
+    dpi: int = 220,
+) -> tuple[QPixmap, str]:
+    """Render a LaTeX math expression offline via matplotlib mathtext.
+
+    Returns (pixmap, error_message). On failure, pixmap is null and error_message explains why.
+    """
+    cleaned = (latex or "").strip()
+    if not cleaned:
+        return QPixmap(), "Enter a LaTeX expression."
+    # Strip outer $ delimiters so users can paste either raw LaTeX or $...$
+    if cleaned.startswith("$$") and cleaned.endswith("$$") and len(cleaned) > 4:
+        cleaned = cleaned[2:-2].strip()
+    elif cleaned.startswith("$") and cleaned.endswith("$") and len(cleaned) > 2:
+        cleaned = cleaned[1:-1].strip()
+    try:
+        from matplotlib.figure import Figure
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
+        import io as _io
+
+        expr = f"${cleaned}$"
+        fig = Figure(figsize=(0.1, 0.1), dpi=dpi)
+        fig.patch.set_alpha(0.0)
+        canvas = FigureCanvasAgg(fig)
+        text = fig.text(
+            0.0,
+            0.0,
+            expr,
+            fontsize=font_size,
+            color=color,
+            usetex=False,
+        )
+        canvas.draw()
+        renderer = canvas.get_renderer()
+        bbox = text.get_window_extent(renderer=renderer)
+        pad_px = 14
+        width_in = max(0.3, (bbox.width + 2 * pad_px) / dpi)
+        height_in = max(0.25, (bbox.height + 2 * pad_px) / dpi)
+        fig.set_size_inches(width_in, height_in)
+        text.set_position((pad_px / (width_in * dpi), (pad_px - bbox.y0) / (height_in * dpi)))
+        buf = _io.BytesIO()
+        fig.savefig(buf, format="png", dpi=dpi, transparent=True)
+        pixmap = QPixmap()
+        pixmap.loadFromData(buf.getvalue(), "PNG")
+        if pixmap.isNull():
+            return QPixmap(), "Could not decode rendered LaTeX image."
+        return pixmap, ""
+    except Exception as exc:
+        return QPixmap(), f"LaTeX syntax issue: {exc}"
+
+
+class LatexFormulaItem(ResizablePixmapItem):
+    """A movable, resizable, double-click-editable LaTeX formula on the canvas."""
+
+    def __init__(
+        self,
+        latex: str,
+        pixmap: QPixmap,
+        color: str = "#1A2433",
+        font_size: int = 24,
+        on_edit=None,
+    ):
+        super().__init__(pixmap)
+        self.latex = latex
+        self.color = color
+        self.font_size = font_size
+        self.on_edit = on_edit
+        self.setData(0, "LATEX_FORMULA")
+        self.setToolTip(f"LaTeX: {latex}\nDouble-click to edit")
+
+    def update_formula(self, latex: str, pixmap: QPixmap, color: str, font_size: int) -> None:
+        self.latex = latex
+        self.color = color
+        self.font_size = font_size
+        self.setPixmap(pixmap)
+        self.setToolTip(f"LaTeX: {latex}\nDouble-click to edit")
+        self.update()
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802 - Qt override
+        if callable(self.on_edit):
+            self.on_edit(self)
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+
+class LatexEditorDialog(QDialog):
+    """Sleek live-preview LaTeX Studio tailored for Physics, Chemistry, and Mathematics."""
+
+    def __init__(
+        self,
+        parent: Optional[QWidget] = None,
+        initial_latex: str = r"E = mc^2",
+        initial_color: str = "#1A2433",
+        initial_size: int = 24,
+        is_editing: bool = False,
+    ):
+        super().__init__(parent)
+        self.setWindowTitle("LaTeX Formula Studio" + ("  ·  Edit" if is_editing else ""))
+        self.resize(780, 620)
+        self.setMinimumSize(640, 500)
+        self.selected_color = initial_color
+        self.rendered_pixmap = QPixmap()
+        self.final_latex = initial_latex
+        self.final_size = initial_size
+
+        self.setStyleSheet(
+            """
+            QDialog { background: #141923; color: #EFF4FA; font-family: 'Segoe UI'; }
+            QLabel { color: #DCE6F2; background: transparent; }
+            QLabel#Heading { font-size: 18px; font-weight: 700; color: #F5F9FF; }
+            QLabel#Muted { color: #8B9BB0; font-size: 12px; }
+            QLabel#PreviewBox {
+                background: #FFFFFF;
+                border: 1px solid #303B4E;
+                border-radius: 12px;
+                padding: 16px;
+            }
+            QPlainTextEdit {
+                background: #0F141C;
+                color: #7EE8F5;
+                border: 1px solid #303B4E;
+                border-radius: 10px;
+                padding: 10px;
+                font-family: Consolas, 'Cascadia Code', monospace;
+                font-size: 14px;
+            }
+            QPlainTextEdit:focus { border-color: #48DDF0; }
+            QPushButton {
+                background: #202938;
+                color: #E2EAF4;
+                border: 1px solid #344156;
+                border-radius: 8px;
+                padding: 7px 12px;
+                font-weight: 600;
+                font-size: 12px;
+            }
+            QPushButton:hover { background: #2A3548; border-color: #48DDF0; }
+            QPushButton#PrimaryBtn {
+                background: #48DDF0;
+                color: #082229;
+                border: none;
+                padding: 9px 18px;
+                font-weight: 800;
+            }
+            QPushButton#PrimaryBtn:hover { background: #74E7F5; }
+            QTabWidget::pane {
+                border: 1px solid #2A3446;
+                border-radius: 10px;
+                background: #181F2C;
+                top: -1px;
+            }
+            QTabBar::tab {
+                background: #181F2C;
+                color: #9AAABB;
+                border: 1px solid #2A3446;
+                border-bottom: none;
+                padding: 7px 16px;
+                border-top-left-radius: 8px;
+                border-top-right-radius: 8px;
+                margin-right: 4px;
+                font-weight: 600;
+            }
+            QTabBar::tab:selected { background: #232D3F; color: #48DDF0; border-color: #48DDF0; }
+            QComboBox, QSpinBox {
+                background: #181F2C;
+                color: #EFF4FA;
+                border: 1px solid #344156;
+                border-radius: 7px;
+                padding: 5px 8px;
+            }
+            """
+        )
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 18, 20, 18)
+        root.setSpacing(12)
+
+        top = QHBoxLayout()
+        title_col = QVBoxLayout()
+        title_col.setSpacing(2)
+        heading = QLabel("∑  LaTeX Formula Studio")
+        heading.setObjectName("Heading")
+        subtitle = QLabel("Offline math rendering for Physics, Chemistry, and Mathematics")
+        subtitle.setObjectName("Muted")
+        title_col.addWidget(heading)
+        title_col.addWidget(subtitle)
+        top.addLayout(title_col, 1)
+
+        size_lbl = QLabel("Size")
+        size_lbl.setObjectName("Muted")
+        top.addWidget(size_lbl)
+        self.size_spin = QSpinBox()
+        self.size_spin.setRange(12, 64)
+        self.size_spin.setValue(initial_size)
+        self.size_spin.setSuffix(" pt")
+        self.size_spin.valueChanged.connect(self.schedule_preview)
+        top.addWidget(self.size_spin)
+
+        color_lbl = QLabel("Ink")
+        color_lbl.setObjectName("Muted")
+        top.addWidget(color_lbl)
+        self.color_buttons: list[QPushButton] = []
+        for hex_col, name in [
+            ("#1A2433", "Ink Black"),
+            ("#0E7490", "Physics Cyan"),
+            ("#0F766E", "Chem Teal"),
+            ("#6D28D9", "Math Violet"),
+            ("#DC2626", "Highlight Red"),
+            ("#FFFFFF", "White Ink"),
+        ]:
+            btn = QPushButton()
+            btn.setFixedSize(24, 24)
+            btn.setToolTip(name)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setProperty("inkColor", hex_col)
+            btn.clicked.connect(lambda _=False, c=hex_col: self._pick_color(c))
+            top.addWidget(btn)
+            self.color_buttons.append(btn)
+        root.addLayout(top)
+        self._refresh_color_buttons()
+
+        self.preview_label = QLabel()
+        self.preview_label.setObjectName("PreviewBox")
+        self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview_label.setMinimumHeight(110)
+        self.preview_label.setMaximumHeight(160)
+        root.addWidget(self.preview_label)
+
+        self.error_label = QLabel("")
+        self.error_label.setStyleSheet("color: #FF8C9A; font-size: 11px;")
+        self.error_label.setWordWrap(True)
+        root.addWidget(self.error_label)
+
+        self.input_edit = QPlainTextEdit()
+        self.input_edit.setPlaceholderText(r"Type LaTeX here, e.g. \int_{0}^{\infty} e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}")
+        self.input_edit.setPlainText(initial_latex)
+        self.input_edit.setFixedHeight(86)
+        self.input_edit.textChanged.connect(self.schedule_preview)
+        root.addWidget(self.input_edit)
+
+        tabs = QTabWidget()
+        for subject, items in STEM_LATEX_SNIPPETS.items():
+            tab = QWidget()
+            grid = QGridLayout(tab)
+            grid.setContentsMargins(10, 10, 10, 10)
+            grid.setSpacing(6)
+            for idx, (label, snippet) in enumerate(items):
+                btn = QPushButton(label)
+                btn.setToolTip(snippet)
+                btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn.clicked.connect(lambda _=False, s=snippet: self.insert_snippet(s))
+                grid.addWidget(btn, idx // 4, idx % 4)
+            tabs.addTab(tab, subject)
+        root.addWidget(tabs, 1)
+
+        footer = QHBoxLayout()
+        sympy_btn = QPushButton("✓  Verify / Simplify (SymPy)")
+        sympy_btn.setToolTip("Evaluate or simplify a Python/math expression using local SymPy")
+        sympy_btn.clicked.connect(self.run_sympy_helper)
+        footer.addWidget(sympy_btn)
+        clear_btn = QPushButton("Clear")
+        clear_btn.clicked.connect(self.input_edit.clear)
+        footer.addWidget(clear_btn)
+        footer.addStretch(1)
+        cancel_btn = QPushButton("Cancel")
+        cancel_btn.clicked.connect(self.reject)
+        footer.addWidget(cancel_btn)
+        self.insert_btn = QPushButton("Update on Page" if is_editing else "Insert on Page  →")
+        self.insert_btn.setObjectName("PrimaryBtn")
+        self.insert_btn.clicked.connect(self._accept_formula)
+        footer.addWidget(self.insert_btn)
+        root.addLayout(footer)
+
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.setInterval(120)
+        self._preview_timer.timeout.connect(self.refresh_preview)
+        self.refresh_preview()
+
+    def _pick_color(self, hex_color: str) -> None:
+        self.selected_color = hex_color
+        self._refresh_color_buttons()
+        self.schedule_preview()
+
+    def _refresh_color_buttons(self) -> None:
+        for btn in self.color_buttons:
+            c = str(btn.property("inkColor"))
+            border = "#48DDF0" if c.lower() == self.selected_color.lower() else "#4B5563"
+            btn.setStyleSheet(
+                f"QPushButton {{ background: {c}; border: 2px solid {border}; border-radius: 12px; padding: 0; }}"
+            )
+        bg = "#1D2432" if self.selected_color.lower() == "#ffffff" else "#FFFFFF"
+        self.preview_label.setStyleSheet(
+            f"QLabel#PreviewBox {{ background: {bg}; border: 1px solid #303B4E; border-radius: 12px; padding: 16px; }}"
+        )
+
+    def insert_snippet(self, snippet: str) -> None:
+        current = self.input_edit.toPlainText().strip()
+        if not current or current == r"E = mc^2":
+            self.input_edit.setPlainText(snippet)
+        else:
+            self.input_edit.insertPlainText(snippet)
+        self.input_edit.setFocus()
+
+    def schedule_preview(self) -> None:
+        self._preview_timer.start()
+
+    def refresh_preview(self) -> None:
+        expr = self.input_edit.toPlainText().strip()
+        pixmap, err = render_latex_to_pixmap(expr, self.selected_color, self.size_spin.value())
+        if not pixmap.isNull():
+            self.rendered_pixmap = pixmap
+            scaled = pixmap.scaled(
+                max(200, self.preview_label.width() - 36),
+                128,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            self.preview_label.setPixmap(scaled)
+            self.error_label.setText("")
+            self.insert_btn.setEnabled(True)
+        else:
+            self.preview_label.setPixmap(QPixmap())
+            self.preview_label.setText("Preview appears here")
+            self.error_label.setText(err)
+            self.insert_btn.setEnabled(False)
+
+    def run_sympy_helper(self) -> None:
+        expr_text, ok = QInputDialog.getText(
+            self,
+            "SymPy Quick Math Helper",
+            "Enter a Python math expression to simplify & convert to LaTeX\n(e.g. integrate(x**2 * exp(x), x) or diff(sin(x)**2, x) or (x**2 - 1)/(x - 1)):",
+        )
+        if not ok or not expr_text.strip():
+            return
+        try:
+            import sympy as sp
+
+            x, y, z, t, k, n = sp.symbols("x y z t k n")
+            safe_ns = {
+                "x": x, "y": y, "z": z, "t": t, "k": k, "n": n,
+                "sin": sp.sin, "cos": sp.cos, "tan": sp.tan, "exp": sp.exp,
+                "log": sp.log, "sqrt": sp.sqrt, "pi": sp.pi, "E": sp.E, "oo": sp.oo,
+                "diff": sp.diff, "integrate": sp.integrate, "simplify": sp.simplify,
+                "expand": sp.expand, "factor": sp.factor, "limit": sp.limit,
+                "solve": sp.solve, "Matrix": sp.Matrix, "Rational": sp.Rational,
+            }
+            result = eval(expr_text, {"__builtins__": {}}, safe_ns)  # noqa: S307
+            simplified = sp.simplify(result)
+            latex_out = sp.latex(simplified)
+            self.input_edit.setPlainText(latex_out)
+            self.error_label.setStyleSheet("color: #62D6A5; font-size: 11px;")
+            self.error_label.setText(f"SymPy result: {simplified}")
+        except Exception as exc:
+            self.error_label.setStyleSheet("color: #FF8C9A; font-size: 11px;")
+            self.error_label.setText(f"SymPy could not evaluate that: {exc}")
+
+    def _accept_formula(self) -> None:
+        self.final_latex = self.input_edit.toPlainText().strip()
+        self.final_size = self.size_spin.value()
+        pixmap, err = render_latex_to_pixmap(self.final_latex, self.selected_color, self.final_size)
+        if pixmap.isNull():
+            self.error_label.setText(err)
+            return
+        self.rendered_pixmap = pixmap
+        self.accept()
+
+
+
 class PageScene(QGraphicsScene):
     """A page-sized scene with a locked background and local history."""
 
@@ -2111,6 +2647,7 @@ class PageScene(QGraphicsScene):
 class SmoothCanvasView(QGraphicsView):
     stroke_completed = Signal()
     zoom_changed = Signal(float)
+    resized = Signal()
 
     MIN_ZOOM = 0.20
     MAX_ZOOM = 4.00
@@ -2138,6 +2675,11 @@ class SmoothCanvasView(QGraphicsView):
         self.pen_color = QColor("#48DDF0")
         self.accent_color = QColor("#48DDF0")
         self.pen_width = 3.0
+        self.stroke_stabilization = 0.35
+        self.eraser_radius = 16.0
+        self._stabilized_point: Optional[QPointF] = None
+        self._tablet_points: list[QPointF] = []
+        self._tablet_stroke_id: str = ""
         self._tablet_active = False
         self._tablet_mouse_routed = False
         self._tablet_last_point = QPointF()
@@ -2171,6 +2713,7 @@ class SmoothCanvasView(QGraphicsView):
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt override
         super().resizeEvent(event)
+        self.resized.emit()
         if getattr(self, "fit_mode", "width") == "width":
             QTimer.singleShot(0, self.fit_page_width)
 
@@ -2334,7 +2877,6 @@ class SmoothCanvasView(QGraphicsView):
         if not scene.page_rect.contains(scene_pos):
             event.accept()
             return
-            return
 
         if self.current_mode == "TEXT":
             hit_item = scene.itemAt(scene_pos, self.transform())
@@ -2397,6 +2939,7 @@ class SmoothCanvasView(QGraphicsView):
         if self.current_mode != "LASSO":
             inset = self.make_pen().widthF() / 2.0 + 1.0
             scene_pos = self._page_point(scene_pos, inset)
+        self._stabilized_point = QPointF(scene_pos)
         self.points = [scene_pos]
         self._start_path_item(scene_pos)
         event.accept()
@@ -2437,14 +2980,24 @@ class SmoothCanvasView(QGraphicsView):
         if not self.current_path or not self.current_item:
             return
 
-        if (scene_pos - self.points[-1]).manhattanLength() < 1.0:
+        # Apply configurable EMA stroke stabilization for silky-smooth handwriting
+        alpha = max(0.08, 1.0 - self.stroke_stabilization * 0.88)
+        if self._stabilized_point is None:
+            smoothed = QPointF(scene_pos)
+        else:
+            smoothed = QPointF(
+                self._stabilized_point.x() + (scene_pos.x() - self._stabilized_point.x()) * alpha,
+                self._stabilized_point.y() + (scene_pos.y() - self._stabilized_point.y()) * alpha,
+            )
+        if (smoothed - self.points[-1]).manhattanLength() < 1.0:
             return
+        self._stabilized_point = smoothed
 
-        self.points.append(scene_pos)
+        self.points.append(smoothed)
         previous = self.points[-2]
         midpoint = QPointF(
-            (previous.x() + scene_pos.x()) / 2.0,
-            (previous.y() + scene_pos.y()) / 2.0,
+            (previous.x() + smoothed.x()) / 2.0,
+            (previous.y() + smoothed.y()) / 2.0,
         )
         if len(self.points) == 2:
             self.current_path.lineTo(midpoint)
@@ -2538,6 +3091,7 @@ class SmoothCanvasView(QGraphicsView):
 
         self.current_item = None
         self.current_path = None
+        self._stabilized_point = None
         self.points.clear()
         self.stroke_completed.emit()
         event.accept()
@@ -2609,26 +3163,36 @@ class SmoothCanvasView(QGraphicsView):
                     self._tablet_last_point = self._page_point(
                         self.mapToScene(event.position().toPoint()), self.make_pen().widthF() / 2.0 + 1.0
                     )
+                    self._stabilized_point = QPointF(self._tablet_last_point)
+                    self._tablet_points = [QPointF(self._tablet_last_point)]
+                    self._tablet_stroke_id = uuid.uuid4().hex
                     self._tablet_last_width = 0.0
                     self._tablet_active = True
             event.accept()
             return
         if event_type == QEvent.Type.TabletMove and self._tablet_active:
             scene = self.current_page_scene()
-            point = self._page_point(
+            raw_point = self._page_point(
                 self.mapToScene(event.position().toPoint()), self.make_pen().widthF() / 2.0 + 1.0
             )
+            # Apply configurable EMA stroke stabilization for silky stylus ink
+            alpha = max(0.08, 1.0 - self.stroke_stabilization * 0.88)
+            if self._stabilized_point is None:
+                point = QPointF(raw_point)
+            else:
+                point = QPointF(
+                    self._stabilized_point.x() + (raw_point.x() - self._stabilized_point.x()) * alpha,
+                    self._stabilized_point.y() + (raw_point.y() - self._stabilized_point.y()) * alpha,
+                )
             pressure = max(0.08, min(1.0, float(event.pressure())))
-            # Tablet pressure sensors can jitter from frame to frame. Smooth
-            # pressure and use wider width buckets so one stroke does not
-            # fragment into dozens of tiny graphics items.
-            pressure = pressure * 0.35 + getattr(self, "_tablet_smoothed_pressure", pressure) * 0.65
+            pressure = pressure * 0.30 + getattr(self, "_tablet_smoothed_pressure", pressure) * 0.70
             self._tablet_smoothed_pressure = pressure
             base_width = self.highlighter_width if self.current_mode == "HIGHLIGHTER" else max(2.5, self.pen_width) if self.current_mode == "LASER" else self.pen_width
-            width = float(max(1, round(max(0.6, base_width * (0.22 + pressure * 0.78)))))
+            width = float(max(1, round(max(0.6, base_width * (0.25 + pressure * 0.75)))))
             if scene is not None and (point - self._tablet_last_point).manhattanLength() >= 0.8:
+                self._stabilized_point = point
                 segment = self._tablet_segment_item
-                if segment is None or abs(width - self._tablet_last_width) >= 1.5:
+                if segment is None or abs(width - self._tablet_last_width) >= 1.8:
                     segment_path = QPainterPath()
                     segment_path.moveTo(self._tablet_last_point)
                     segment = QGraphicsPathItem()
@@ -2637,6 +3201,7 @@ class SmoothCanvasView(QGraphicsView):
                     pen.setWidthF(width)
                     segment.setPen(pen)
                     segment.setData(0, self.current_mode)
+                    segment.setData(1, self._tablet_stroke_id)
                     segment.setZValue(-10 if self.current_mode == "HIGHLIGHTER" else 1)
                     segment.setCacheMode(QGraphicsItem.CacheMode.NoCache)
                     segment.setFlags(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable | QGraphicsItem.GraphicsItemFlag.ItemIsMovable)
@@ -2650,22 +3215,40 @@ class SmoothCanvasView(QGraphicsView):
                     self._tablet_items.append(segment)
                     self._tablet_segment_item = segment
                     self._tablet_last_width = width
+                    self._tablet_points = [QPointF(self._tablet_last_point)]
+                # Quadratic Bezier midpoint smoothing instead of jagged lineTo
+                self._tablet_points.append(QPointF(point))
                 path = segment.path()
-                path.lineTo(point)
+                prev = self._tablet_points[-2]
+                mid = QPointF((prev.x() + point.x()) / 2.0, (prev.y() + point.y()) / 2.0)
+                if len(self._tablet_points) == 2:
+                    path.lineTo(mid)
+                else:
+                    path.quadTo(prev, mid)
                 segment.setPath(path)
                 self._tablet_last_point = point
             event.accept()
             return
         if event_type == QEvent.Type.TabletRelease and self._tablet_active:
             scene = self.current_page_scene()
+            if self._tablet_segment_item is not None and self._tablet_points:
+                end_pt = self._page_point(
+                    self.mapToScene(event.position().toPoint()), self.make_pen().widthF() / 2.0 + 1.0
+                )
+                path = self._tablet_segment_item.path()
+                path.lineTo(end_pt)
+                self._tablet_segment_item.setPath(path)
             self._tablet_active = False
             self.is_drawing = False
             if scene is not None and self._tablet_items:
                 scene.push_action("ADD", self._tablet_items)
                 self.stroke_completed.emit()
             self._tablet_items = []
+            self._tablet_points = []
             self._tablet_segment_item = None
             self._tablet_smoothed_pressure = 0.0
+            self._stabilized_point = None
+            self._tablet_stroke_id = ""
             self.points.clear()
             self.current_path = None
             self.current_item = None
@@ -2716,17 +3299,33 @@ class SmoothCanvasView(QGraphicsView):
         scene = self.current_page_scene()
         if not scene:
             return
-        radius = 13.0
+        radius = max(6.0, float(self.eraser_radius))
         hit_box = QRectF(
             scene_pos.x() - radius,
             scene_pos.y() - radius,
             radius * 2,
             radius * 2,
         )
+        stroke_ids_to_erase: set[str] = set()
         for item in scene.items(hit_box, Qt.ItemSelectionMode.IntersectsItemShape):
             if item is not scene.bg_item and item not in self.erased_in_drag:
+                sid = item.data(1)
+                if isinstance(sid, str) and sid:
+                    stroke_ids_to_erase.add(sid)
                 scene.removeItem(item)
                 self.erased_in_drag.append(item)
+        # Remove remaining segments belonging to the same stylus stroke
+        if stroke_ids_to_erase:
+            for item in list(scene.items()):
+                if item is not scene.bg_item and item not in self.erased_in_drag and item.data(1) in stroke_ids_to_erase:
+                    scene.removeItem(item)
+                    self.erased_in_drag.append(item)
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802 - Qt override
+        self.space_pressed = False
+        self.is_panning = False
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        super().focusOutEvent(event)
 
     def update_geometric_shape(self, start: QPointF, end: QPointF) -> None:
         if not self.current_item:
@@ -2998,6 +3597,7 @@ class NotebookWindow(QMainWindow):
         settings_path: Optional[Path] = None,
         template_name: str = "Dot grid",
         on_open_study_source=None,
+        on_back_to_workspace=None,
         parent: Optional[QWidget] = None,
     ):
         super().__init__(parent)
@@ -3007,6 +3607,7 @@ class NotebookWindow(QMainWindow):
         self.document_title = self.document_path.stem if self.document_path else "Untitled notebook"
         self.on_saved = on_saved
         self.on_open_study_source = on_open_study_source
+        self.on_back_to_workspace = on_back_to_workspace
         self.is_loading_document = True
         self.setWindowTitle(f"{self.document_title} — RobustNotes Studio")
         self.resize(1500, 920)
@@ -3101,6 +3702,7 @@ class NotebookWindow(QMainWindow):
         self.canvas.stroke_completed.connect(self.schedule_thumbnail_update)
         self.canvas.stroke_completed.connect(self.update_status)
         self.canvas.zoom_changed.connect(self.update_zoom_hud)
+        self.canvas.resized.connect(self._reposition_zoom_hud)
         body_layout.addWidget(self.canvas, 1)
         self.zoom_hud = self.build_zoom_hud()
         self.ai_sidebar = self.build_ai_sidebar()
@@ -3122,61 +3724,143 @@ class NotebookWindow(QMainWindow):
         self.apply_theme(self.current_theme_name)
         self.save_document()
         QTimer.singleShot(0, self.canvas.fit_page_width)
-        self.statusBar().showMessage("Ready  ·  P to draw  ·  Space + drag to pan  ·  Ctrl+Z to undo")
+        QTimer.singleShot(0, self._reposition_zoom_hud)
+        QTimer.singleShot(120, self._reposition_zoom_hud)
+        self.statusBar().showMessage("Ready  ·  P pen  ·  M / Ctrl+L LaTeX  ·  Space + drag pan  ·  Ctrl+Z undo")
 
     # ----- Layout construction ------------------------------------------------
 
     def build_top_toolbar(self) -> QWidget:
         bar = QWidget()
         bar.setObjectName("TopToolbar")
-        bar.setFixedHeight(76)
-        layout = QHBoxLayout(bar)
-        layout.setContentsMargins(12, 8, 12, 8)
-        layout.setSpacing(5)
-        self.toolbar_layout = layout
+        bar.setFixedHeight(96)
+        outer = QVBoxLayout(bar)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
-        undo_btn = QPushButton()
-        undo_btn.setObjectName("IconButton")
-        undo_btn.setFixedSize(36, 36)
-        undo_btn.setIcon(self.make_history_icon(redo=False))
-        undo_btn.setIconSize(QSize(21, 21))
-        undo_btn.setToolTip("Undo  ·  Ctrl+Z")
-        undo_btn.clicked.connect(self.undo_current)
+        # Row 1: Sleek Goodnotes/Freenotes Title & Navigation Header
+        title_row = QWidget()
+        title_row.setObjectName("HeaderTitleRow")
+        title_row.setFixedHeight(44)
+        top = QHBoxLayout(title_row)
+        top.setContentsMargins(14, 4, 14, 4)
+        top.setSpacing(8)
 
-        redo_btn = QPushButton()
-        redo_btn.setObjectName("IconButton")
-        redo_btn.setFixedSize(36, 36)
-        redo_btn.setIcon(self.make_history_icon(redo=True))
-        redo_btn.setIconSize(QSize(21, 21))
-        redo_btn.setToolTip("Redo  ·  Ctrl+Y")
-        redo_btn.clicked.connect(self.redo_current)
+        if self.on_back_to_workspace is not None:
+            back_btn = QPushButton("←  Library")
+            back_btn.setObjectName("BackButton")
+            back_btn.setFixedHeight(30)
+            back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            back_btn.setToolTip("Save and return to workspace library")
+            back_btn.clicked.connect(self.on_back_to_workspace)
+            top.addWidget(back_btn)
+        else:
+            top.addWidget(full_logo_label(132, 30))
 
-        brand = QWidget()
-        brand_layout = QHBoxLayout(brand)
-        brand_layout.setContentsMargins(0, 0, 14, 0)
-        brand_layout.setSpacing(0)
-        brand_layout.addWidget(full_logo_label(190, 48))
-        layout.addWidget(brand)
-        layout.addWidget(undo_btn)
-        layout.addWidget(redo_btn)
+        nav_sep = QWidget()
+        nav_sep.setObjectName("ToolbarSeparator")
+        nav_sep.setFixedSize(1, 20)
+        top.addWidget(nav_sep)
 
         self.pages_toggle_btn = QPushButton()
-        self.pages_toggle_btn.setObjectName("IconButton")
+        self.pages_toggle_btn.setObjectName("HeaderIconBtn")
         self.pages_toggle_btn.setCheckable(True)
         self.pages_toggle_btn.setChecked(True)
-        self.pages_toggle_btn.setFixedSize(36, 36)
+        self.pages_toggle_btn.setFixedSize(30, 30)
         self.pages_toggle_btn.setIcon(self.make_action_icon("PAGES"))
-        self.pages_toggle_btn.setIconSize(QSize(20, 20))
+        self.pages_toggle_btn.setIconSize(QSize(17, 17))
         self.pages_toggle_btn.setAccessibleName("Toggle pages sidebar")
-        self.pages_toggle_btn.setToolTip("Hide pages sidebar to expand the page")
+        self.pages_toggle_btn.setToolTip("Show or hide pages sidebar")
         self.pages_toggle_btn.toggled.connect(self.toggle_pages_sidebar)
-        layout.addWidget(self.pages_toggle_btn)
+        top.addWidget(self.pages_toggle_btn)
 
-        separator = QWidget()
-        separator.setObjectName("ToolbarSeparator")
-        separator.setFixedWidth(1)
-        separator.setFixedHeight(38)
-        layout.addWidget(separator)
+        self.notebook_title_label = QLabel(self.document_title)
+        self.notebook_title_label.setObjectName("NotebookTitleLabel")
+        self.notebook_title_label.setMaximumWidth(360)
+        top.addWidget(self.notebook_title_label)
+
+        badge_text = "WHITEBOARD" if self.document_type == "whiteboard" else self.template_name.upper()
+        self.template_badge_label = QLabel(badge_text)
+        self.template_badge_label.setObjectName("TemplateBadge")
+        top.addWidget(self.template_badge_label)
+
+        top.addStretch(1)
+
+        undo_btn = QPushButton()
+        undo_btn.setObjectName("HeaderIconBtn")
+        undo_btn.setFixedSize(30, 30)
+        undo_btn.setIcon(self.make_history_icon(redo=False))
+        undo_btn.setIconSize(QSize(17, 17))
+        undo_btn.setToolTip("Undo  ·  Ctrl+Z")
+        undo_btn.clicked.connect(self.undo_current)
+        top.addWidget(undo_btn)
+
+        redo_btn = QPushButton()
+        redo_btn.setObjectName("HeaderIconBtn")
+        redo_btn.setFixedSize(30, 30)
+        redo_btn.setIcon(self.make_history_icon(redo=True))
+        redo_btn.setIconSize(QSize(17, 17))
+        redo_btn.setToolTip("Redo  ·  Ctrl+Y")
+        redo_btn.clicked.connect(self.redo_current)
+        top.addWidget(redo_btn)
+
+        top.addSpacing(4)
+
+        self.latex_top_btn = QPushButton("∑  LaTeX")
+        self.latex_top_btn.setObjectName("LatexButton")
+        self.latex_top_btn.setFixedHeight(30)
+        self.latex_top_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.latex_top_btn.setToolTip("Insert Physics / Chemistry / Math LaTeX formula  ·  M or Ctrl+L")
+        self.latex_top_btn.clicked.connect(self.open_latex_editor)
+        top.addWidget(self.latex_top_btn)
+
+        self.music_toggle_btn = QPushButton("♪")
+        self.music_toggle_btn.setObjectName("HeaderIconBtn")
+        self.music_toggle_btn.setFixedSize(30, 30)
+        self.music_toggle_btn.setAccessibleName("Study Music")
+        self.music_toggle_btn.setToolTip("Open Study Music player")
+        self.music_toggle_btn.clicked.connect(self.open_music_player)
+        top.addWidget(self.music_toggle_btn)
+
+        self.ai_toggle_btn = QPushButton("AI")
+        self.ai_toggle_btn.setObjectName("HeaderTogglePill")
+        self.ai_toggle_btn.setCheckable(True)
+        self.ai_toggle_btn.setChecked(True)
+        self.ai_toggle_btn.setFixedHeight(30)
+        self.ai_toggle_btn.setMinimumWidth(40)
+        self.ai_toggle_btn.setAccessibleName("RobustNotes AI")
+        self.ai_toggle_btn.setToolTip("Show or hide RobustNotes AI chat")
+        self.ai_toggle_btn.toggled.connect(self.toggle_ai_sidebar)
+        top.addWidget(self.ai_toggle_btn)
+
+        self.theme_combo = QComboBox()
+        self.theme_combo.addItems(list(THEMES.keys()))
+        self.theme_combo.setFixedWidth(122)
+        self.theme_combo.setFixedHeight(30)
+        self.theme_combo.currentTextChanged.connect(self.apply_theme)
+        top.addWidget(self.theme_combo)
+
+        more_btn = QPushButton()
+        more_btn.setObjectName("HeaderIconBtn")
+        more_btn.setFixedSize(30, 30)
+        more_btn.setIcon(self.make_action_icon("MORE"))
+        more_btn.setIconSize(QSize(17, 17))
+        more_btn.setAccessibleName("More notebook actions")
+        more_btn.setToolTip("More notebook actions")
+        more_btn.clicked.connect(self.show_more_menu)
+        top.addWidget(more_btn)
+        outer.addWidget(title_row)
+
+        # Row 2: Centered sleek tool dock & ink palette
+        dock_row = QWidget()
+        dock_row.setObjectName("ToolDockRow")
+        dock_row.setFixedHeight(52)
+        layout = QHBoxLayout(dock_row)
+        layout.setContentsMargins(14, 5, 14, 5)
+        layout.setSpacing(8)
+        self.toolbar_layout = layout
+
+        layout.addStretch(1)
 
         tools = [
             ("PEN", "Pen", "P"),
@@ -3187,26 +3871,30 @@ class NotebookWindow(QMainWindow):
             ("SHAPE", "Shapes", "S"),
             ("LASSO", "Select", "L"),
             ("TEXT", "Text box", "T"),
+            ("LATEX", "LaTeX formula", "M"),
             ("IMAGE", "Insert image", ""),
         ]
         tool_deck = QWidget()
         tool_deck.setObjectName("ToolDeck")
         tool_layout = QHBoxLayout(tool_deck)
-        tool_layout.setContentsMargins(5, 5, 5, 5)
+        tool_layout.setContentsMargins(5, 3, 5, 3)
         tool_layout.setSpacing(3)
         for mode, label, shortcut in tools:
             button = QPushButton()
             button.setObjectName("ToolButton")
-            button.setCheckable(mode != "IMAGE")
-            button.setFixedSize(44, 44)
+            button.setCheckable(mode not in ("IMAGE", "LATEX"))
+            button.setFixedSize(36, 36)
             button.setIcon(self.make_tool_icon(mode))
-            button.setIconSize(QSize(25, 25))
+            button.setIconSize(QSize(21, 21))
             button.setAccessibleName(label)
-            button.setToolTip(f"{label}  ·  {shortcut}")
+            tip = f"{label}  ·  {shortcut}" if shortcut else label
+            button.setToolTip(tip)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(
                 lambda checked=False, selected=mode: (
-                    self.import_canvas_image() if selected == "IMAGE" else self.select_tool(selected)
+                    self.import_canvas_image() if selected == "IMAGE"
+                    else self.open_latex_editor() if selected == "LATEX"
+                    else self.select_tool(selected)
                 )
             )
             tool_layout.addWidget(button)
@@ -3215,77 +3903,37 @@ class NotebookWindow(QMainWindow):
 
         separator2 = QWidget()
         separator2.setObjectName("ToolbarSeparator")
-        separator2.setFixedWidth(1)
-        separator2.setFixedHeight(38)
+        separator2.setFixedSize(1, 26)
         layout.addWidget(separator2)
 
         colors_panel = QWidget()
         colors_panel.setObjectName("InkDeck")
-        colors_layout = QVBoxLayout(colors_panel)
-        colors_layout.setContentsMargins(7, 3, 7, 3)
-        colors_layout.setSpacing(3)
-        colors_title = QLabel("INK")
-        colors_title.setObjectName("SmallSectionLabel")
-        colors_layout.addWidget(colors_title)
+        colors_layout = QHBoxLayout(colors_panel)
+        colors_layout.setContentsMargins(8, 4, 6, 4)
+        colors_layout.setSpacing(5)
         self.swatch_container = QWidget()
         self.swatch_layout = QHBoxLayout(self.swatch_container)
         self.swatch_layout.setContentsMargins(0, 0, 0, 0)
         self.swatch_layout.setSpacing(5)
         colors_layout.addWidget(self.swatch_container)
-        layout.addWidget(colors_panel)
 
         self.custom_color_btn = QPushButton()
-        self.custom_color_btn.setObjectName("IconButton")
-        self.custom_color_btn.setFixedSize(34, 34)
+        self.custom_color_btn.setObjectName("HeaderIconBtn")
+        self.custom_color_btn.setFixedSize(26, 26)
         self.custom_color_btn.setIcon(self.make_action_icon("PLUS"))
-        self.custom_color_btn.setIconSize(QSize(18, 18))
+        self.custom_color_btn.setIconSize(QSize(14, 14))
         self.custom_color_btn.setAccessibleName("Custom ink colour")
         self.custom_color_btn.setToolTip("Choose a custom ink colour")
         self.custom_color_btn.clicked.connect(self.open_color_dialog)
-        layout.addWidget(self.custom_color_btn)
+        colors_layout.addWidget(self.custom_color_btn)
+        layout.addWidget(colors_panel)
 
-        self.sub_options_widget = ToolSubOptionsWidget(bar)
+        self.sub_options_widget = ToolSubOptionsWidget(dock_row)
         layout.addWidget(self.sub_options_widget)
         self.toolbar_context_index = layout.count()
 
-        self.ai_toggle_btn = QPushButton("AI")
-        self.ai_toggle_btn.setObjectName("IconButton")
-        self.ai_toggle_btn.setCheckable(True)
-        self.ai_toggle_btn.setChecked(True)
-        self.ai_toggle_btn.setFixedSize(38, 36)
-        self.ai_toggle_btn.setAccessibleName("RobustNotes AI")
-        self.ai_toggle_btn.setToolTip("Show or hide RobustNotes AI chat")
-        self.ai_toggle_btn.toggled.connect(self.toggle_ai_sidebar)
-        layout.addWidget(self.ai_toggle_btn)
-
-        self.music_toggle_btn = QPushButton("♪")
-        self.music_toggle_btn.setObjectName("IconButton")
-        self.music_toggle_btn.setFixedSize(38, 36)
-        self.music_toggle_btn.setAccessibleName("Study Music")
-        self.music_toggle_btn.setToolTip("Open the separate Study Music player")
-        self.music_toggle_btn.clicked.connect(self.open_music_player)
-        layout.addWidget(self.music_toggle_btn)
-
         layout.addStretch(1)
-
-        theme_label = QLabel("THEME")
-        theme_label.setObjectName("SmallSectionLabel")
-        layout.addWidget(theme_label)
-        self.theme_combo = QComboBox()
-        self.theme_combo.addItems(list(THEMES.keys()))
-        self.theme_combo.setFixedWidth(118)
-        self.theme_combo.currentTextChanged.connect(self.apply_theme)
-        layout.addWidget(self.theme_combo)
-
-        more_btn = QPushButton()
-        more_btn.setObjectName("IconButton")
-        more_btn.setFixedSize(38, 38)
-        more_btn.setIcon(self.make_action_icon("MORE"))
-        more_btn.setIconSize(QSize(20, 20))
-        more_btn.setAccessibleName("More notebook actions")
-        more_btn.setToolTip("More notebook actions")
-        more_btn.clicked.connect(self.show_more_menu)
-        layout.addWidget(more_btn)
+        outer.addWidget(dock_row)
         return bar
 
     @staticmethod
@@ -3357,6 +4005,15 @@ class NotebookWindow(QMainWindow):
             painter.setFont(QFont("Segoe UI", 35, QFont.Weight.Bold))
             painter.drawText(QRectF(12, 6, 40, 48), Qt.AlignmentFlag.AlignCenter, "T")
             painter.drawLine(QPointF(13, 54), QPointF(51, 54))
+        elif mode == "LATEX":
+            path = QPainterPath(QPointF(46, 14))
+            path.lineTo(18, 14)
+            path.lineTo(34, 32)
+            path.lineTo(18, 50)
+            path.lineTo(46, 50)
+            painter.drawPath(path)
+            painter.drawLine(QPointF(46, 14), QPointF(46, 20))
+            painter.drawLine(QPointF(46, 50), QPointF(46, 44))
         elif mode == "IMAGE":
             painter.drawRoundedRect(QRectF(8, 10, 48, 42), 5, 5)
             painter.drawEllipse(QPointF(42, 21), 3.5, 3.5)
@@ -3636,6 +4293,7 @@ class NotebookWindow(QMainWindow):
         if hasattr(self, "ai_sidebar"):
             self.ai_sidebar.setVisible(visible)
             QTimer.singleShot(0, self.canvas.fit_page_width)
+            QTimer.singleShot(10, self._reposition_zoom_hud)
 
     def toggle_pages_sidebar(self, visible: bool) -> None:
         self._pages_sidebar_visible = visible
@@ -3646,6 +4304,63 @@ class NotebookWindow(QMainWindow):
                 "Hide pages sidebar to expand the page" if visible else "Show pages sidebar"
             )
         QTimer.singleShot(0, self.canvas.fit_page_width)
+        QTimer.singleShot(10, self._reposition_zoom_hud)
+
+    def _reposition_zoom_hud(self) -> None:
+        if not hasattr(self, "zoom_hud") or not hasattr(self, "canvas"):
+            return
+        self.zoom_hud.adjustSize()
+        margin = 18
+        x = self.canvas.width() - self.zoom_hud.width() - margin
+        y = self.canvas.height() - self.zoom_hud.height() - margin
+        self.zoom_hud.move(max(10, x), max(10, y))
+        self.zoom_hud.raise_()
+
+    def open_latex_editor(self) -> None:
+        scene = self.canvas.current_page_scene()
+        if scene is None:
+            return
+        dialog = LatexEditorDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted or dialog.rendered_pixmap.isNull():
+            return
+        item = LatexFormulaItem(
+            dialog.final_latex,
+            dialog.rendered_pixmap,
+            dialog.selected_color,
+            dialog.final_size,
+            on_edit=self.edit_latex_item,
+        )
+        item.setFlags(
+            QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
+            | QGraphicsItem.GraphicsItemFlag.ItemIsMovable
+        )
+        item.setZValue(3.0)
+        center = self.canvas.mapToScene(self.canvas.viewport().rect().center())
+        target_x = center.x() - dialog.rendered_pixmap.width() / 2
+        target_y = center.y() - dialog.rendered_pixmap.height() / 2
+        bounds = scene.page_rect
+        target_x = max(bounds.left() + 16, min(target_x, bounds.right() - dialog.rendered_pixmap.width() - 16))
+        target_y = max(bounds.top() + 16, min(target_y, bounds.bottom() - dialog.rendered_pixmap.height() - 16))
+        item.setPos(target_x, target_y)
+        scene.addItem(item)
+        scene.push_action("ADD", [item])
+        self.canvas.stroke_completed.emit()
+        self.schedule_document_save()
+        self.statusBar().showMessage("Inserted LaTeX formula  ·  Double-click to edit  ·  Drag corner handle to resize", 5000)
+
+    def edit_latex_item(self, item: LatexFormulaItem) -> None:
+        dialog = LatexEditorDialog(
+            self,
+            initial_latex=item.latex,
+            initial_color=item.color,
+            initial_size=item.font_size,
+            is_editing=True,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted or dialog.rendered_pixmap.isNull():
+            return
+        item.update_formula(dialog.final_latex, dialog.rendered_pixmap, dialog.selected_color, dialog.final_size)
+        self.schedule_thumbnail_update()
+        self.schedule_document_save()
 
     def configure_local_model(self) -> None:
         endpoint, accepted = QInputDialog.getText(
@@ -4292,20 +5007,33 @@ class NotebookWindow(QMainWindow):
         self.toolbar_widget.setStyleSheet(
             f"""
             QWidget#TopToolbar {{ background: {theme['surface']}; border-bottom: 1px solid {theme['border']}; }}
+            QWidget#HeaderTitleRow {{ background: {theme['surface']}; border-bottom: 1px solid {theme['border']}; }}
+            QWidget#ToolDockRow {{ background: {theme['surface']}; }}
             QLabel {{ color: {theme['text']}; }}
+            QLabel#NotebookTitleLabel {{ font-size: 14px; font-weight: 700; color: {theme['text']}; padding: 0 4px; }}
+            QLabel#TemplateBadge {{ background: {theme['surface_alt']}; color: {theme['muted']}; border: 1px solid {theme['border']}; border-radius: 6px; padding: 2px 7px; font-size: 9px; font-weight: 800; letter-spacing: 0.9px; }}
             QLabel#BrandMark {{ background: {accent}; color: #101318; border-radius: 11px; font-size: 22px; font-weight: 900; }}
             QLabel#BrandName {{ font-size: 16px; font-weight: 800; color: {theme['text']}; }}
             QLabel#BrandSubtitle, QLabel#SmallSectionLabel {{ color: {theme['muted']}; font-size: 9px; font-weight: 800; letter-spacing: 1.2px; }}
             QWidget#ToolbarSeparator {{ background: {theme['border']}; }}
-            QWidget#ToolDeck {{ background: {theme['surface_alt']}; border: 1px solid {theme['border']}; border-radius: 13px; }}
-            QWidget#InkDeck {{ background: {theme['surface_alt']}; border: 1px solid {theme['border']}; border-radius: 10px; }}
-            QPushButton#ToolButton {{ background: transparent; color: {theme['muted']}; border: 1px solid transparent; border-radius: 9px; font-size: 11px; font-weight: 700; padding: 3px; }}
+            QWidget#ToolDeck {{ background: {theme['surface_alt']}; border: 1px solid {theme['border']}; border-radius: 12px; }}
+            QWidget#InkDeck {{ background: {theme['surface_alt']}; border: 1px solid {theme['border']}; border-radius: 12px; }}
+            QPushButton#BackButton {{ background: transparent; color: {theme['text']}; border: 1px solid transparent; border-radius: 8px; padding: 4px 10px; font-size: 12px; font-weight: 700; }}
+            QPushButton#BackButton:hover {{ background: {theme['surface_alt']}; border-color: {theme['border']}; color: {accent}; }}
+            QPushButton#HeaderIconBtn {{ background: transparent; color: {theme['text']}; border: 1px solid transparent; border-radius: 8px; font-size: 14px; font-weight: 700; }}
+            QPushButton#HeaderIconBtn:hover {{ background: {theme['surface_alt']}; border-color: {theme['border']}; color: {accent}; }}
+            QPushButton#HeaderIconBtn:checked {{ background: {theme['surface_alt']}; border-color: {accent}; color: {accent}; }}
+            QPushButton#HeaderTogglePill {{ background: {theme['surface_alt']}; color: {theme['muted']}; border: 1px solid {theme['border']}; border-radius: 8px; padding: 0 10px; font-size: 11px; font-weight: 800; }}
+            QPushButton#HeaderTogglePill:checked {{ background: {accent}; color: #0B161C; border-color: {accent}; }}
+            QPushButton#LatexButton {{ background: {theme['surface_alt']}; color: {accent}; border: 1px solid {accent}; border-radius: 8px; padding: 0 11px; font-size: 12px; font-weight: 800; }}
+            QPushButton#LatexButton:hover {{ background: {accent}; color: #0B161C; }}
+            QPushButton#ToolButton {{ background: transparent; color: {theme['muted']}; border: 1px solid transparent; border-radius: 8px; font-size: 11px; font-weight: 700; padding: 2px; }}
             QPushButton#ToolButton:hover {{ background: {theme['surface']}; color: {theme['text']}; }}
-            QPushButton#ToolButton:checked {{ background: {accent}; color: #101318; border: 1px solid {accent}; }}
-            QPushButton#IconButton {{ background: {theme['surface_alt']}; color: {theme['text']}; border: 1px solid {theme['border']}; border-radius: 10px; font-size: 18px; font-weight: 700; }}
+            QPushButton#ToolButton:checked {{ background: {accent}; color: #0B161C; border: 1px solid {accent}; }}
+            QPushButton#IconButton {{ background: {theme['surface_alt']}; color: {theme['text']}; border: 1px solid {theme['border']}; border-radius: 9px; font-size: 15px; font-weight: 700; }}
             QPushButton#IconButton:hover {{ border-color: {accent}; color: {accent}; }}
-            QPushButton#IconButton:checked {{ background: {accent}; color: #101318; border-color: {accent}; }}
-            QComboBox {{ background: {theme['surface_alt']}; color: {theme['text']}; border: 1px solid {theme['border']}; border-radius: 8px; padding: 7px 10px; }}
+            QPushButton#IconButton:checked {{ background: {accent}; color: #0B161C; border-color: {accent}; }}
+            QComboBox {{ background: {theme['surface_alt']}; color: {theme['text']}; border: 1px solid {theme['border']}; border-radius: 8px; padding: 4px 8px; font-size: 11px; }}
             QComboBox QAbstractItemView {{ background: {theme['surface']}; color: {theme['text']}; selection-background-color: {accent}; selection-color: #101318; }}
             QSlider::groove:horizontal {{ height: 4px; background: {theme['border']}; border-radius: 2px; }}
             QSlider::handle:horizontal {{ width: 12px; margin: -5px 0; background: {accent}; border-radius: 6px; }}
@@ -4477,16 +5205,48 @@ class NotebookWindow(QMainWindow):
                 else self.canvas.pen_width
             )
             self.stroke_value_label = QLabel(f"{round(current)} px")
-            self.stroke_value_label.setMinimumWidth(38)
+            self.stroke_value_label.setMinimumWidth(34)
             self.sub_options_widget.sub_layout.addWidget(self.stroke_value_label)
             slider = QSlider(Qt.Orientation.Horizontal)
             slider.setRange(1, 20)
             slider.setValue(max(1, min(20, round(current))))
             slider.valueChanged.connect(self.on_size_changed)
             self.stroke_slider = slider
-            slider.setFixedWidth(118)
+            slider.setFixedWidth(92)
             self.sub_options_widget.sub_layout.addWidget(slider)
-            self.sub_options_widget.setFixedSize(220, 52)
+
+            smooth_title = QLabel("SMOOTH")
+            smooth_title.setObjectName("PanelHeading")
+            self.sub_options_widget.sub_layout.addWidget(smooth_title)
+            smooth_pct = round(self.canvas.stroke_stabilization * 100)
+            self.smooth_value_label = QLabel(f"{smooth_pct}%")
+            self.smooth_value_label.setMinimumWidth(30)
+            self.sub_options_widget.sub_layout.addWidget(self.smooth_value_label)
+            smooth_slider = QSlider(Qt.Orientation.Horizontal)
+            smooth_slider.setRange(0, 90)
+            smooth_slider.setValue(smooth_pct)
+            smooth_slider.setFixedWidth(74)
+            smooth_slider.setToolTip("Stroke stabilization & ink smoothness (0% raw · 90% calligraphy smooth)")
+            smooth_slider.valueChanged.connect(self.on_stabilization_changed)
+            self.sub_options_widget.sub_layout.addWidget(smooth_slider)
+
+            self.sub_options_widget.setFixedSize(415, 42)
+            self.sub_options_widget.show()
+
+        elif mode_id == "ERASER":
+            title = QLabel("ERASER")
+            title.setObjectName("PanelHeading")
+            self.sub_options_widget.sub_layout.addWidget(title)
+            self.eraser_value_label = QLabel(f"{round(self.canvas.eraser_radius)} px")
+            self.eraser_value_label.setMinimumWidth(36)
+            self.sub_options_widget.sub_layout.addWidget(self.eraser_value_label)
+            slider = QSlider(Qt.Orientation.Horizontal)
+            slider.setRange(8, 48)
+            slider.setValue(round(self.canvas.eraser_radius))
+            slider.setFixedWidth(110)
+            slider.valueChanged.connect(self.on_eraser_size_changed)
+            self.sub_options_widget.sub_layout.addWidget(slider)
+            self.sub_options_widget.setFixedSize(230, 42)
             self.sub_options_widget.show()
 
         elif mode_id == "LASSO":
@@ -4499,12 +5259,22 @@ class NotebookWindow(QMainWindow):
                 button.setChecked(self.canvas.lasso_submode == submode)
                 button.clicked.connect(lambda checked=False, selected=submode: self.set_lasso_submode(selected))
                 self.sub_options_widget.sub_layout.addWidget(button)
-            self.sub_options_widget.setFixedSize(230, 52)
+            self.sub_options_widget.setFixedSize(230, 42)
             self.sub_options_widget.show()
 
         elif mode_id == "SHAPE":
             self.shape_inspector.size_slider.setValue(max(1, min(20, round(self.canvas.pen_width))))
             self.shape_inspector.show()
+
+    def on_stabilization_changed(self, value: int) -> None:
+        self.canvas.stroke_stabilization = max(0.0, min(0.9, value / 100.0))
+        if hasattr(self, "smooth_value_label") and self.smooth_value_label is not None:
+            self.smooth_value_label.setText(f"{value}%")
+
+    def on_eraser_size_changed(self, value: int) -> None:
+        self.canvas.eraser_radius = float(max(8, min(48, value)))
+        if hasattr(self, "eraser_value_label") and self.eraser_value_label is not None:
+            self.eraser_value_label.setText(f"{value} px")
 
     def set_pen_width(self, width: float) -> None:
         if self.canvas.current_mode == "HIGHLIGHTER":
@@ -4575,7 +5345,18 @@ class NotebookWindow(QMainWindow):
     def show_new_page_menu(self, anchor: QWidget) -> None:
         menu = QMenu(self)
         if self.document_type == "notebook":
-            for template_name in ("Dot grid", "Ruled", "Cornell notes", "Meeting notes", "Weekly planner", "A5"):
+            for template_name in (
+                "Dot grid",
+                "Graph grid",
+                "Coordinate plane",
+                "Hex grid (Chem)",
+                "Isometric 3D",
+                "Ruled",
+                "Cornell notes",
+                "Meeting notes",
+                "Weekly planner",
+                "A5",
+            ):
                 action = menu.addAction(template_name)
                 action.triggered.connect(
                     lambda _checked=False, selected=template_name: self.add_new_page(selected)
@@ -4585,10 +5366,11 @@ class NotebookWindow(QMainWindow):
             action.triggered.connect(lambda: self.add_new_page())
         menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
 
-    def add_new_page(self, template_name: str = "Dot grid") -> None:
+    def add_new_page(self, template_name: Optional[str] = None) -> None:
         if self.document_type == "notebook":
+            chosen_template = template_name or self.template_name or "Dot grid"
             page_number = len(self.pages) + 1
-            page_pixmap = self.make_notebook_template(self.load_or_create_template(), template_name)
+            page_pixmap = self.make_notebook_template(self.load_or_create_template(), chosen_template)
             self.add_page(page_pixmap, f"Page {page_number}")
         else:
             self.add_page()
@@ -4807,8 +5589,18 @@ class NotebookWindow(QMainWindow):
     def change_page_layout(self, index: int) -> None:
         if self.document_type != "notebook" or not (0 <= index < len(self.pages)):
             return
-        choices = ["Dot grid", "Ruled", "Cornell notes", "Meeting notes", "Weekly planner", "A5"]
-        current = self.page_list.item(index).text()
+        choices = [
+            "Dot grid",
+            "Graph grid",
+            "Coordinate plane",
+            "Hex grid (Chem)",
+            "Isometric 3D",
+            "Ruled",
+            "Cornell notes",
+            "Meeting notes",
+            "Weekly planner",
+            "A5",
+        ]
         selected, accepted = QInputDialog.getItem(self, "Change page layout", "Layout:", choices, 0, False)
         if not accepted:
             return
@@ -4825,7 +5617,9 @@ class NotebookWindow(QMainWindow):
     def export_page_image(self, index: int) -> None:
         if not (0 <= index < len(self.pages)):
             return
-        suggested = f"{self.page_list.item(index).text()}.png"
+        raw_name = self.page_list.item(index).text() if self.page_list.item(index) else f"Page_{index + 1}"
+        safe_name = re.sub(r'[\\/:*?"<>|]+', "_", raw_name).strip() or f"Page_{index + 1}"
+        suggested = f"{safe_name}.png"
         filename, _ = QFileDialog.getSaveFileName(self, "Export page image", suggested, "PNG image (*.png)")
         if not filename:
             return
@@ -4834,12 +5628,22 @@ class NotebookWindow(QMainWindow):
         scene = self.pages[index]
         image = QImage(round(scene.page_rect.width()), round(scene.page_rect.height()), QImage.Format.Format_ARGB32_Premultiplied)
         image.fill(QColor("#FFFFFF"))
+        selected_items = scene.selectedItems()
+        scene.clearSelection()
         painter = QPainter(image)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        scene.render(painter, QRectF(0, 0, image.width(), image.height()), scene.page_rect)
-        painter.end()
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        try:
+            scene.render(painter, QRectF(0, 0, image.width(), image.height()), scene.page_rect)
+        finally:
+            painter.end()
+            for item in selected_items:
+                if item.scene() is scene:
+                    item.setSelected(True)
         if not image.save(filename):
             QMessageBox.critical(self, "Export failed", "The page image could not be saved.")
+        else:
+            self.statusBar().showMessage(f"Exported page image to {os.path.basename(filename)}", 4500)
 
     def study_page(self, index: int) -> None:
         if self.document_type != "notebook" or not (0 <= index < len(self.pages)):
@@ -5094,6 +5898,7 @@ class NotebookWindow(QMainWindow):
         redo_action = menu.addAction("Redo     Ctrl+Y")
         menu.addSeparator()
         tools_menu = menu.addMenu("Tools")
+        latex_action = tools_menu.addAction("∑  Insert LaTeX formula…     M")
         calculator_action = tools_menu.addAction("Calculator…")
         ruler_action = tools_menu.addAction("Ruler / scale")
         ruler_action.setToolTip("Drag on the page to draw a straight, tick-marked guide")
@@ -5102,10 +5907,14 @@ class NotebookWindow(QMainWindow):
         text_box_action = tools_menu.addAction("Add text box")
         image_action = tools_menu.addAction("Insert image…")
         menu.addSeparator()
+        layout_action = menu.addAction("Change page layout…") if self.document_type == "notebook" else None
         fit_action = menu.addAction("Fit page to window")
         focus_action = menu.addAction("Toggle focus mode     F11")
+        menu.addSeparator()
         import_action = menu.addAction("Import PDF…")
-        export_action = menu.addAction("Export notebook as PDF…")
+        export_menu = menu.addMenu("Export")
+        export_action = export_menu.addAction("Export notebook as PDF…")
+        export_png_action = export_menu.addAction("Export current page as PNG…")
         music_action = menu.addAction("Open music player…")
         menu.addSeparator()
         delete_action = menu.addAction("Delete current page")
@@ -5120,6 +5929,8 @@ class NotebookWindow(QMainWindow):
             self.undo_current()
         elif chosen == redo_action:
             self.redo_current()
+        elif chosen == latex_action:
+            self.open_latex_editor()
         elif chosen == calculator_action:
             if self.calculator_dialog is None:
                 self.calculator_dialog = CalculatorDialog(self, THEMES[self.current_theme_name])
@@ -5134,6 +5945,8 @@ class NotebookWindow(QMainWindow):
             self.select_tool("TEXT")
         elif chosen == image_action:
             self.import_canvas_image()
+        elif layout_action is not None and chosen == layout_action:
+            self.change_page_layout(self.page_list.currentRow())
         elif chosen == fit_action:
             self.canvas.fit_page()
         elif chosen == focus_action:
@@ -5142,6 +5955,8 @@ class NotebookWindow(QMainWindow):
             self.import_pdf()
         elif chosen == export_action:
             self.export_notebook_to_pdf()
+        elif chosen == export_png_action:
+            self.export_page_image(self.page_list.currentRow())
         elif chosen == music_action:
             self.open_music_player()
         elif chosen == delete_action:
@@ -5169,7 +5984,7 @@ class NotebookWindow(QMainWindow):
     def on_update_check_failed(self, message: str) -> None:
         self.statusBar().showMessage(message, 7000)
 
-    def offer_update(self, version: str, url: str, digest: str) -> None:
+    def offer_update(self, version: str, url: str, digest: str, checksum_url: str = "") -> None:
         if not getattr(sys, "frozen", False):
             QMessageBox.information(
                 self,
@@ -5181,19 +5996,20 @@ class NotebookWindow(QMainWindow):
         answer = QMessageBox.question(
             self,
             "RobustNotes update available",
-            f"Version {version} is ready to download and install.\n\nThe update runs quietly in place and keeps your local profiles and notes. Continue?",
+            f"Version {version} is ready to download and install.\n\nThe installer is SHA-256 verified, updates in place, and keeps your local profiles and notes. Continue?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.Yes,
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
-        worker = UpdateDownloadWorker(version, url, digest)
+        worker = UpdateDownloadWorker(version, url, digest, checksum_url)
         self.update_download_worker = worker
+        worker.progress.connect(lambda pct: self.statusBar().showMessage(f"Downloading RobustNotes {version}… {pct}%", 0))
         worker.installer_ready.connect(self.install_downloaded_update)
         worker.request_failed.connect(self.on_update_download_failed)
         worker.finished.connect(lambda: setattr(self, "update_download_worker", None))
         retain_background_worker(worker)
-        self.statusBar().showMessage(f"Downloading RobustNotes {version}…", 0)
+        self.statusBar().showMessage(f"Downloading RobustNotes {version}… 0%", 0)
         worker.start()
 
     def on_update_download_failed(self, message: str) -> None:
@@ -5329,6 +6145,7 @@ class NotebookWindow(QMainWindow):
             return
 
         imported = 0
+        first_imported_index = len(self.pages)
         for page_index in range(document.pageCount()):
             page_size = document.pagePointSize(page_index)
             if page_size.width() <= 0 or page_size.height() <= 0:
@@ -5353,6 +6170,7 @@ class NotebookWindow(QMainWindow):
             imported += 1
 
         if imported:
+            self.page_list.setCurrentRow(first_imported_index)
             self.update_ai_page_label()
             self.save_document()
             self.statusBar().showMessage(f"Imported {imported} PDF page(s)", 3500)
@@ -5362,10 +6180,11 @@ class NotebookWindow(QMainWindow):
     def export_notebook_to_pdf(self) -> None:
         if not self.pages:
             return
+        safe_title = re.sub(r'[\\/:*?"<>|]+', "_", self.document_title).strip() or "RobustNotes"
         file_path, _ = QFileDialog.getSaveFileName(
             self,
             "Export notebook",
-            "RobustNotes.pdf",
+            f"{safe_title}.pdf",
             "PDF documents (*.pdf)",
         )
         if not file_path:
@@ -5392,7 +6211,19 @@ class NotebookWindow(QMainWindow):
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
 
-            target = QRectF(0, 0, float(writer.width()), float(writer.height()))
+            for index, scene in enumerate(self.pages):
+                if index > 0:
+                    rect = scene.page_rect
+                    writer.setPageSize(
+                        QPageSize(
+                            QSizeF(max(1.0, rect.width() * 0.75), max(1.0, rect.height() * 0.75)),
+                            QPageSize.Unit.Point,
+                        )
+                    )
+                    if not writer.newPage():
+                        raise RuntimeError("Could not create the next PDF page.")
+
+                target = QRectF(0, 0, float(writer.width()), float(writer.height()))
             for index, scene in enumerate(self.pages):
                 if index > 0 and not writer.newPage():
                     raise RuntimeError("Could not create the next PDF page.")
@@ -5448,34 +6279,57 @@ class NotebookWindow(QMainWindow):
             asset_dir.mkdir(parents=True, exist_ok=True)
             page_data: list[dict[str, object]] = []
             for page_index, scene in enumerate(self.pages):
-                image_name = f"page_{page_index + 1:04d}.png"
-                image_path = asset_dir / image_name
+                bg_image_name = f"page_{page_index + 1:04d}.png"
+                page_bg_path = asset_dir / bg_image_name
                 image_key = scene.template_pixmap.cacheKey()
-                if not image_path.exists() or self._saved_page_image_keys.get(image_path) != image_key:
-                    if not scene.template_pixmap.save(str(image_path)):
-                        raise OSError(f"Could not save notebook page background: {image_name}")
-                    self._saved_page_image_keys[image_path] = image_key
+                if not page_bg_path.exists() or self._saved_page_image_keys.get(page_bg_path) != image_key:
+                    if not scene.template_pixmap.save(str(page_bg_path)):
+                        raise OSError(f"Could not save notebook page background: {bg_image_name}")
+                    self._saved_page_image_keys[page_bg_path] = image_key
                 drawings: list[dict[str, object]] = []
                 image_number = 0
                 for item in scene.items(Qt.SortOrder.AscendingOrder):
                     if item is scene.bg_item:
                         continue
                     position = item.pos()
-                    if isinstance(item, ResizablePixmapItem):
+                    if isinstance(item, LatexFormulaItem):
                         image_number += 1
-                        image_name = f"page_{page_index + 1:04d}_item_{image_number:04d}.png"
-                        image_path = asset_dir / image_name
+                        item_image_name = f"page_{page_index + 1:04d}_latex_{image_number:04d}.png"
+                        item_image_path = asset_dir / item_image_name
+                        item_key = item.pixmap().cacheKey()
+                        if (
+                            not item_image_path.exists()
+                            or self._saved_canvas_image_keys.get(item_image_path) != item_key
+                        ):
+                            if not item.pixmap().save(str(item_image_path), "PNG"):
+                                raise OSError(f"Could not save a LaTeX formula: {item_image_name}")
+                            self._saved_canvas_image_keys[item_image_path] = item_key
+                        drawings.append({
+                            "kind": "latex",
+                            "latex": item.latex,
+                            "color": item.color,
+                            "font_size": item.font_size,
+                            "image": str(item_image_path.relative_to(self.document_path.parent)),
+                            "scale": item.scale(),
+                            "x": position.x(),
+                            "y": position.y(),
+                            "z": item.zValue(),
+                        })
+                    elif isinstance(item, ResizablePixmapItem):
+                        image_number += 1
+                        item_image_name = f"page_{page_index + 1:04d}_item_{image_number:04d}.png"
+                        item_image_path = asset_dir / item_image_name
                         image_key = item.pixmap().cacheKey()
                         if (
-                            not image_path.exists()
-                            or self._saved_canvas_image_keys.get(image_path) != image_key
+                            not item_image_path.exists()
+                            or self._saved_canvas_image_keys.get(item_image_path) != image_key
                         ):
-                            if not item.pixmap().save(str(image_path), "PNG"):
-                                raise OSError(f"Could not save a pasted image: {image_name}")
-                            self._saved_canvas_image_keys[image_path] = image_key
+                            if not item.pixmap().save(str(item_image_path), "PNG"):
+                                raise OSError(f"Could not save a pasted image: {item_image_name}")
+                            self._saved_canvas_image_keys[item_image_path] = image_key
                         drawings.append({
                             "kind": "image",
-                            "image": str(image_path.relative_to(self.document_path.parent)),
+                            "image": str(item_image_path.relative_to(self.document_path.parent)),
                             "scale": item.scale(),
                             "x": position.x(),
                             "y": position.y(),
@@ -5527,7 +6381,7 @@ class NotebookWindow(QMainWindow):
                         })
                 page_data.append({
                     "title": self.page_list.item(page_index).text(),
-                    "image": str(image_path.relative_to(self.document_path.parent)),
+                    "image": str(page_bg_path.relative_to(self.document_path.parent)),
                     "source_text": scene.source_text,
                     "source_name": scene.source_name,
                     "ocr_text": scene.ocr_text,
@@ -5584,6 +6438,12 @@ class NotebookWindow(QMainWindow):
             if self.document_type == "notebook":
                 self.template_pixmap = self.make_notebook_template(self.load_or_create_template(), self.template_name)
             self.setWindowTitle(f"{self.document_title} — RobustNotes Studio")
+            if hasattr(self, "notebook_title_label"):
+                self.notebook_title_label.setText(self.document_title)
+            if hasattr(self, "template_badge_label"):
+                self.template_badge_label.setText(
+                    "WHITEBOARD" if self.document_type == "whiteboard" else self.template_name.upper()
+                )
             for page_record in payload.get("pages", []):
                 image_path = self.document_path.parent / str(page_record.get("image", ""))
                 pixmap = QPixmap(str(image_path)) if image_path.exists() else self.template_pixmap
@@ -5604,6 +6464,40 @@ class NotebookWindow(QMainWindow):
                     self._saved_page_image_keys[image_path] = stored_image_key
                 scene.ocr_text = str(page_record.get("ocr_text", ""))
                 for drawing in page_record.get("drawings", []):
+                    if drawing.get("kind") == "latex":
+                        latex_str = str(drawing.get("latex", ""))
+                        latex_color = str(drawing.get("color", "#1A2433"))
+                        try:
+                            latex_size = int(drawing.get("font_size", 24))
+                        except (TypeError, ValueError):
+                            latex_size = 24
+                        image_path = self.document_path.parent / str(drawing.get("image", ""))
+                        latex_pixmap = QPixmap(str(image_path)) if image_path.is_file() else QPixmap()
+                        if latex_pixmap.isNull():
+                            latex_pixmap, _ = render_latex_to_pixmap(latex_str, latex_color, latex_size)
+                        if latex_pixmap.isNull():
+                            continue
+                        item = LatexFormulaItem(
+                            latex_str,
+                            latex_pixmap,
+                            latex_color,
+                            latex_size,
+                            on_edit=self.edit_latex_item,
+                        )
+                        try:
+                            item.setScale(max(0.001, min(100.0, float(drawing.get("scale", 1.0)))))
+                            item.setPos(float(drawing.get("x", 0.0)), float(drawing.get("y", 0.0)))
+                            item.setZValue(float(drawing.get("z", 3.0)))
+                        except (TypeError, ValueError):
+                            pass
+                        item.setFlags(
+                            QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
+                            | QGraphicsItem.GraphicsItemFlag.ItemIsMovable
+                        )
+                        scene.addItem(item)
+                        if image_path.is_file():
+                            self._saved_canvas_image_keys[image_path] = latex_pixmap.cacheKey()
+                        continue
                     if drawing.get("kind") == "image":
                         image_path = self.document_path.parent / str(drawing.get("image", ""))
                         image_pixmap = QPixmap(str(image_path)) if image_path.is_file() else QPixmap()
@@ -5767,6 +6661,70 @@ class NotebookWindow(QMainWindow):
                 painter.drawLine(0, y, width, y)
             painter.setPen(QPen(QColor("#E06B70"), max(1, round(width / 900))))
             painter.drawLine(round(width * 0.154), 0, round(width * 0.154), height)
+        elif template_name == "Graph grid":
+            minor = 24
+            major = minor * 5
+            painter.setPen(QPen(QColor("#E6EEF7"), 1))
+            for x in range(0, width, minor):
+                painter.drawLine(x, 0, x, height)
+            for y in range(0, height, minor):
+                painter.drawLine(0, y, width, y)
+            painter.setPen(QPen(QColor("#BDD1E6"), 1.6))
+            for x in range(0, width, major):
+                painter.drawLine(x, 0, x, height)
+            for y in range(0, height, major):
+                painter.drawLine(0, y, width, y)
+        elif template_name == "Coordinate plane":
+            step = 40
+            cx = (width // 2 // step) * step
+            cy = (height // 2 // step) * step
+            painter.setPen(QPen(QColor("#E7EDF5"), 1))
+            for x in range(0, width, step):
+                painter.drawLine(x, 0, x, height)
+            for y in range(0, height, step):
+                painter.drawLine(0, y, width, y)
+            axis_pen = QPen(QColor("#334155"), 2.4)
+            painter.setPen(axis_pen)
+            painter.drawLine(40, cy, width - 40, cy)
+            painter.drawLine(cx, 40, cx, height - 40)
+            # Arrowheads & subtle axis labels
+            painter.setFont(QFont("Segoe UI", 18, QFont.Weight.DemiBold))
+            painter.drawText(width - 68, cy - 14, "x")
+            painter.drawText(cx + 14, 62, "y")
+            painter.drawText(cx + 8, cy + 24, "O")
+        elif template_name == "Hex grid (Chem)":
+            radius = 32.0
+            dx = radius * 1.5
+            dy = radius * math.sqrt(3)
+            painter.setPen(QPen(QColor("#CFE0EC"), 1.4))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            cols = int(width / dx) + 3
+            rows = int(height / dy) + 3
+            for col in range(-1, cols):
+                for row in range(-1, rows):
+                    cx = col * dx
+                    cy = row * dy + (dy / 2 if col % 2 else 0)
+                    poly = QPolygonF([
+                        QPointF(cx + radius * math.cos(math.radians(60 * k)),
+                                cy + radius * math.sin(math.radians(60 * k)))
+                        for k in range(6)
+                    ])
+                    painter.drawPolygon(poly)
+        elif template_name == "Isometric 3D":
+            step = 48.0
+            dy = step * math.sqrt(3) / 2.0
+            painter.setPen(QPen(QColor("#D8E2EE"), 1.2))
+            y = 0.0
+            while y < height:
+                painter.drawLine(QPointF(0, y), QPointF(width, y))
+                y += dy
+            # 60° and 120° diagonal families
+            span = height / math.tan(math.radians(60))
+            x = -span - width
+            while x < width + span:
+                painter.drawLine(QPointF(x, height), QPointF(x + span, 0))
+                painter.drawLine(QPointF(x, 0), QPointF(x + span, height))
+                x += step
         elif template_name == "Ruled":
             painter.setPen(QPen(blue, 2))
             for y in range(58, height - 24, 28):
@@ -5880,19 +6838,17 @@ class NotebookWindow(QMainWindow):
             self.statusBar().show()
         self.focus_mode = next_state
         QTimer.singleShot(0, self.canvas.fit_page)
+        QTimer.singleShot(15, self._reposition_zoom_hud)
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt override
         super().resizeEvent(event)
-        if hasattr(self, "zoom_hud"):
-            margin = 18
-            x = self.canvas.width() - self.zoom_hud.width() - margin
-            y = self.canvas.height() - self.zoom_hud.height() - margin
-            self.zoom_hud.move(max(8, x), max(8, y))
-            self.zoom_hud.raise_()
+        self._reposition_zoom_hud()
 
     def bind_shortcuts(self) -> None:
         shortcuts = [
             ("Ctrl+N", self.add_new_page),
+            ("Ctrl+L", self.open_latex_editor),
+            ("M", self.open_latex_editor),
             ("Ctrl+Z", self.undo_current),
             ("Ctrl+Y", self.redo_current),
             ("Ctrl+Shift+Z", self.redo_current),
@@ -6025,32 +6981,46 @@ class OnboardingDialog(QDialog):
 
 
 WORKSPACE_STYLE = """
-QWidget { background:#111720; color:#edf3fa; font-family:'Segoe UI'; font-size:14px; }
-QFrame#Card, QFrame#Panel { background:#19222d; border:1px solid #2b3745; border-radius:16px; }
-QFrame#OnboardVisual { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #1d3742,stop:1 #19222d); border:1px solid #314958; border-radius:18px; }
+QWidget { background:#0E1219; color:#EDF2F9; font-family:'Segoe UI'; font-size:13px; }
+QFrame#Card, QFrame#Panel { background:#151B25; border:1px solid #242E3F; border-radius:16px; }
+QFrame#CreateTile { background:#151B25; border:1px solid #232C3C; border-radius:14px; }
+QFrame#CreateTile:hover { background:#1A2230; border-color:#48DDF0; }
+QFrame#OnboardVisual { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #182F3B,stop:1 #151B25); border:1px solid #2B4252; border-radius:18px; }
 QLabel { background:transparent; }
-QLabel#BrandMark { background:#43d8e7; color:#09232b; border-radius:13px; font-size:22px; font-weight:800; min-width:46px; max-width:46px; min-height:46px; max-height:46px; qproperty-alignment:AlignCenter; }
-QLabel#Brand { font-size:20px; font-weight:750; color:#f4f8fd; }
-QLabel#Eyebrow { color:#60dbe8; font-size:11px; font-weight:700; letter-spacing:2px; }
-QLabel#Hero { color:#f4f8fd; font-size:34px; font-weight:700; }
-QLabel#Body { color:#abb9c9; font-size:15px; line-height:1.5; }
-QLabel#Muted { color:#8292a4; }
-QLabel#OnboardSymbol { color:#60dbe8; font-size:76px; font-weight:700; qproperty-alignment:AlignCenter; }
-QLabel#VisualHeading { color:#f4f8fd; font-size:20px; font-weight:700; }
-QPushButton { color:#dce6f1; background:#222d39; border:1px solid #344252; border-radius:9px; padding:10px 15px; font-weight:600; }
-QPushButton:hover { background:#2a3745; border-color:#52657a; }
-QPushButton:disabled { color:#637183; }
-QPushButton#PrimaryButton { color:#08252b; background:#46d9e7; border:0; font-weight:750; }
-QPushButton#PrimaryButton:hover { background:#6be5ef; }
-QPushButton#QuietButton { background:transparent; border-color:transparent; }
-QPushButton#ProfileButton { color:#08252b; background:#46d9e7; border:0; border-radius:19px; padding:0; font-size:15px; font-weight:800; }
-QPushButton#ProfileButton:hover { background:#6be5ef; }
-QLineEdit, QPlainTextEdit, QListWidget, QComboBox { color:#eef4fa; background:#121a23; border:1px solid #344252; border-radius:9px; padding:11px; selection-background-color:#1c7180; }
-QListWidget { padding:8px; }
-QListWidget::item { padding:13px; border-radius:8px; }
-QListWidget::item:selected { background:#203d49; }
-QScrollBar:vertical { background:transparent; width:10px; }
-QScrollBar::handle:vertical { background:#3b4a5a; border-radius:4px; min-height:28px; }
+QLabel#BrandMark { background:#48DDF0; color:#09232B; border-radius:13px; font-size:22px; font-weight:800; min-width:46px; max-width:46px; min-height:46px; max-height:46px; qproperty-alignment:AlignCenter; }
+QLabel#Brand { font-size:18px; font-weight:700; color:#F4F8FD; }
+QLabel#Eyebrow { color:#59DFF0; font-size:10px; font-weight:800; letter-spacing:2px; }
+QLabel#Hero { color:#F5F8FD; font-size:30px; font-weight:700; letter-spacing:-0.4px; }
+QLabel#Body { color:#9AA8BC; font-size:14px; }
+QLabel#Muted { color:#7B8AA0; font-size:12px; }
+QLabel#OnboardSymbol { color:#59DFF0; font-size:76px; font-weight:700; qproperty-alignment:AlignCenter; }
+QLabel#VisualHeading { color:#F4F8FD; font-size:20px; font-weight:700; }
+QPushButton { color:#DCE6F2; background:#1B2330; border:1px solid #2A3547; border-radius:10px; padding:8px 14px; font-weight:600; font-size:12px; }
+QPushButton:hover { background:#232D3D; border-color:#44546E; color:#FFFFFF; }
+QPushButton:disabled { color:#5E6C80; }
+QPushButton#PrimaryButton { color:#062128; background:#48DDF0; border:0; font-weight:700; }
+QPushButton#PrimaryButton:hover { background:#72E8F6; }
+QPushButton#QuietButton { background:transparent; border-color:transparent; color:#9FB0C6; }
+QPushButton#QuietButton:hover { background:#1B2330; color:#F2F6FC; }
+QPushButton#SubjectPill { background:#151B25; border:1px solid #242E3F; border-radius:15px; padding:6px 14px; color:#9AA8BC; font-size:12px; font-weight:600; }
+QPushButton#SubjectPill:hover { border-color:#44546E; color:#EDF2F9; }
+QPushButton#SubjectPill:checked { background:#172F3A; border-color:#48DDF0; color:#5FE3F3; font-weight:700; }
+QPushButton#TileActionBtn { background:#1D2736; color:#DCE6F2; border:1px solid #2D394D; border-radius:8px; padding:6px 10px; font-size:11px; font-weight:700; }
+QPushButton#TileActionBtn:hover { background:#48DDF0; color:#062128; border-color:#48DDF0; }
+QPushButton#ProfileButton { color:#062128; background:#48DDF0; border:0; border-radius:18px; padding:0; font-size:14px; font-weight:800; }
+QPushButton#ProfileButton:hover { background:#72E8F6; }
+QLineEdit, QPlainTextEdit, QComboBox { color:#EEF4FA; background:#141A24; border:1px solid #263143; border-radius:10px; padding:9px 13px; selection-background-color:#1C7180; }
+QLineEdit:focus, QPlainTextEdit:focus { border-color:#48DDF0; background:#161D28; }
+QListWidget#DocumentShelf { background:#11161F; border:1px solid #202938; border-radius:16px; padding:14px; outline:none; }
+QListWidget#DocumentShelf::item { background:#171E2A; border:1px solid #253042; border-radius:12px; padding:14px 16px; margin:4px; color:#EDF2F9; }
+QListWidget#DocumentShelf::item:hover { background:#1C2533; border-color:#41526B; }
+QListWidget#DocumentShelf::item:selected { background:#182E3A; border:1px solid #48DDF0; color:#FFFFFF; }
+QListWidget { background:#141A24; border:1px solid #263143; border-radius:10px; padding:6px; outline:none; }
+QListWidget::item { padding:10px 12px; border-radius:8px; }
+QListWidget::item:selected { background:#1E3A47; }
+QScrollBar:vertical { background:transparent; width:8px; }
+QScrollBar::handle:vertical { background:#2E3A4D; border-radius:4px; min-height:28px; }
+QScrollBar::handle:vertical:hover { background:#44546E; }
 """
 
 
@@ -6157,7 +7127,8 @@ class WorkspaceWindow(QMainWindow):
 
         header = QWidget()
         header.setObjectName("DocumentWorkspaceHeader")
-        header.setStyleSheet("background:#151d27; border-bottom:1px solid #2b3948;")
+        header.setStyleSheet("background:#151B25; border-bottom:1px solid #242E3F;")
+        self.document_header_widget = header
         header_layout = QHBoxLayout(header)
         header_layout.setContentsMargins(16, 10, 18, 10)
         back = QPushButton("←  Workspace")
@@ -6189,8 +7160,14 @@ class WorkspaceWindow(QMainWindow):
 
     def show_document(self, window: QMainWindow, title: str) -> None:
         self.document_header_title.setText(title)
+        if hasattr(self, "document_header_widget"):
+            # NotebookWindow renders its own sleek integrated header with Back button
+            self.document_header_widget.setVisible(not isinstance(window, NotebookWindow))
         self.document_stack.setCurrentWidget(window)
         self.stack.setCurrentWidget(self.document_page)
+        if isinstance(window, NotebookWindow):
+            QTimer.singleShot(0, window.canvas.fit_page_width)
+            QTimer.singleShot(10, window._reposition_zoom_hud)
 
     @staticmethod
     def profile_key_for(name: str) -> str:
@@ -6521,148 +7498,191 @@ class WorkspaceWindow(QMainWindow):
             self.confirm_input.clear()
 
     def build_dashboard(self):
+        self.active_subject_filter = "All"
+        self.subject_filter_buttons: dict[str, QPushButton] = {}
         page = QWidget()
         root = QVBoxLayout(page)
-        root.setContentsMargins(42, 30, 42, 28)
-        root.setSpacing(24)
+        root.setContentsMargins(36, 20, 36, 20)
+        root.setSpacing(18)
+
+        # Top unified bar
         header = QHBoxLayout()
-        header.addWidget(full_logo_label(190, 48))
-        header.addStretch(1)
-        self.profile_label = QLabel("Local workspace")
-        self.profile_label.setObjectName("Muted")
-        header.addWidget(self.profile_label)
-        self.profile_button = QPushButton("?")
-        self.profile_button.setObjectName("ProfileButton")
-        self.profile_button.setFixedSize(38, 38)
-        self.profile_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.profile_button.setToolTip("Profile and security")
-        self.profile_menu = QMenu(self.profile_button)
-        self.profile_menu.setStyleSheet(
-            "QMenu { background:#19222d; color:#edf3fa; border:1px solid #344252; padding:6px; }"
-            "QMenu::item { padding:8px 24px; border-radius:5px; }"
-            "QMenu::item:selected { background:#263746; }"
-        )
-        self.profile_name_action = self.profile_menu.addAction("Local profile")
-        self.profile_name_action.setEnabled(False)
-        self.profile_menu.addSeparator()
-        change_password_action = self.profile_menu.addAction("Change password…")
-        change_password_action.triggered.connect(self.change_password)
-        lock_action = self.profile_menu.addAction("Lock workspace")
-        lock_action.triggered.connect(self.show_auth)
-        self.profile_button.setMenu(self.profile_menu)
+        header.setSpacing(10)
+        header.addWidget(full_logo_label(168, 42))
+        header.addSpacing(18)
+
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("Search notebooks, LaTeX formulas, PDFs, tags…   (Ctrl+F)")
+        self.search_input.setClearButtonEnabled(True)
+        self.search_input.setMinimumWidth(240)
+        self.search_input.setToolTip("Search document titles, LaTeX formulas, OCR, and PDF content")
+        self.search_input.textChanged.connect(self.refresh_documents)
+        self.search_shortcut = QShortcut(QKeySequence("Ctrl+F"), self)
+        self.search_shortcut.activated.connect(self.search_input.setFocus)
+        header.addWidget(self.search_input, 1)
+
+        header.addSpacing(12)
+
+        self.study_review_button = QPushButton("Study review")
+        self.study_review_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.study_review_button.setToolTip("Review due flashcards generated from your notebook pages")
+        self.study_review_button.clicked.connect(self.review_due_cards)
+        header.addWidget(self.study_review_button)
+
         command_button = QPushButton("⌘  Ctrl+K")
         command_button.setCursor(Qt.CursorShape.PointingHandCursor)
         command_button.setToolTip("Open the workspace command palette")
         command_button.clicked.connect(self.open_command_palette)
         header.addWidget(command_button)
+
+        backup_button = QPushButton("Backup")
+        backup_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        backup_button.setToolTip("Create or restore a password-protected backup of this workspace")
+        backup_button.clicked.connect(self.show_backup_menu)
+        header.addWidget(backup_button)
+
+        self.profile_label = QLabel("Local workspace")
+        self.profile_label.setObjectName("Muted")
+        header.addWidget(self.profile_label)
+
+        self.profile_button = QPushButton("?")
+        self.profile_button.setObjectName("ProfileButton")
+        self.profile_button.setFixedSize(36, 36)
+        self.profile_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.profile_button.setToolTip("Profile and security")
+        self.profile_menu = QMenu(self.profile_button)
+        self.profile_menu.setStyleSheet(
+            "QMenu { background:#181F2B; color:#EDF3FA; border:1px solid #2D394D; padding:6px; border-radius:8px; }"
+            "QMenu::item { padding:8px 22px; border-radius:5px; }"
+            "QMenu::item:selected { background:#233344; }"
+        )
+        self.profile_name_action = self.profile_menu.addAction("Local profile")
+        self.profile_name_action.setEnabled(False)
+        self.profile_menu.addSeparator()
+        guide_action = self.profile_menu.addAction("Workspace guide…")
+        guide_action.triggered.connect(lambda: OnboardingDialog(self).exec())
+        change_password_action = self.profile_menu.addAction("Change password…")
+        change_password_action.triggered.connect(self.change_password)
+        lock_action = self.profile_menu.addAction("Lock workspace")
+        lock_action.triggered.connect(self.show_auth)
+        self.profile_button.setMenu(self.profile_menu)
         header.addWidget(self.profile_button)
         root.addLayout(header)
         self.command_palette_shortcut = QShortcut(QKeySequence("Ctrl+K"), self)
         self.command_palette_shortcut.activated.connect(self.open_command_palette)
 
+        # Greeting row + quick subject pill bar
         welcome_row = QHBoxLayout()
         welcome_text = QVBoxLayout()
+        welcome_text.setSpacing(3)
+        eyebrow = QLabel("STEM STUDY STUDIO  ·  LOCAL-FIRST")
+        eyebrow.setObjectName("Eyebrow")
+        welcome_text.addWidget(eyebrow)
         self.welcome_label = QLabel("Good to see you.")
         self.welcome_label.setObjectName("Hero")
         welcome_text.addWidget(self.welcome_label)
-        subtitle = QLabel("What would you like to make today?")
+        subtitle = QLabel("Handwritten notes, LaTeX equations, and visual whiteboards — organized by subject.")
         subtitle.setObjectName("Body")
         welcome_text.addWidget(subtitle)
         welcome_row.addLayout(welcome_text, 1)
-        help_button = QPushButton("Workspace guide")
+
+        help_button = QPushButton("Guide")
+        help_button.setObjectName("QuietButton")
+        help_button.setCursor(Qt.CursorShape.PointingHandCursor)
         help_button.clicked.connect(lambda: OnboardingDialog(self).exec())
         welcome_row.addWidget(help_button, 0, Qt.AlignmentFlag.AlignBottom)
         root.addLayout(welcome_row)
 
-        search_row = QHBoxLayout()
-        self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText("Search notes, PDFs, tags, and folders…")
-        self.search_input.setClearButtonEnabled(True)
-        self.search_input.setToolTip("Search document titles and local text, OCR, and PDF content")
-        self.search_input.textChanged.connect(self.refresh_documents)
-        self.search_shortcut = QShortcut(QKeySequence("Ctrl+F"), self)
-        self.search_shortcut.activated.connect(self.search_input.setFocus)
-        search_row.addWidget(self.search_input, 1)
-        daily_button = QPushButton("Daily note")
-        daily_button.setToolTip("Open or create today's private daily note")
-        daily_button.clicked.connect(self.open_daily_note)
-        search_row.addWidget(daily_button)
-        capture_button = QPushButton("Quick capture")
-        capture_button.setObjectName("PrimaryButton")
-        capture_button.setToolTip("Save a thought to your local workspace inbox")
-        capture_button.clicked.connect(self.quick_capture)
-        search_row.addWidget(capture_button)
-        self.study_review_button = QPushButton("Study review")
-        self.study_review_button.setToolTip("Review due flashcards generated from your notebook pages")
-        self.study_review_button.clicked.connect(self.review_due_cards)
-        search_row.addWidget(self.study_review_button)
-        backup_button = QPushButton("Encrypted backup…")
-        backup_button.setToolTip("Create a password-protected copy of this local workspace")
-        backup_button.clicked.connect(self.show_backup_menu)
-        search_row.addWidget(backup_button)
-        root.addLayout(search_row)
-
+        # Sleek compact create shelf
         cards = QHBoxLayout()
-        cards.setSpacing(14)
+        cards.setSpacing(12)
         actions = [
-            ("✎", "New notebook", "Handwritten pages, PDFs, and sketches", self.create_notebook),
-            ("‹/›", "New text file", "Notes, Markdown, or a code file", self.create_text_file),
-            ("◇", "New whiteboard", "A roomy canvas for visual thinking", self.create_whiteboard),
+            ("✎", "#48DDF0", "Notebook", "Handwriting, LaTeX & STEM grids", "New  +", self.create_notebook),
+            ("◇", "#B69CFF", "Whiteboard", "Open canvas for derivations", "New  +", self.create_whiteboard),
+            ("‹/›", "#62D6A5", "Text / Code", "Markdown, notes, or Python", "New  +", self.create_text_file),
+            ("◷", "#FFD166", "Daily note", "Open today's study log", "Open  →", self.open_daily_note),
+            ("⚡", "#FF9966", "Quick capture", "Save a formula or idea fast", "Capture", self.quick_capture),
         ]
-        for symbol, title, desc, callback in actions:
+        for symbol, color, title, desc, btn_label, callback in actions:
             card = QFrame()
-            card.setObjectName("Card")
+            card.setObjectName("CreateTile")
             card.setCursor(Qt.CursorShape.PointingHandCursor)
             layout = QVBoxLayout(card)
-            layout.setContentsMargins(20, 18, 20, 18)
+            layout.setContentsMargins(16, 14, 16, 14)
+            layout.setSpacing(6)
+            top_row = QHBoxLayout()
             icon = QLabel(symbol)
-            icon.setStyleSheet("color:#5fe0eb; font-size:26px; font-weight:700")
-            layout.addWidget(icon)
+            icon.setStyleSheet(f"color:{color}; font-size:20px; font-weight:800;")
+            top_row.addWidget(icon)
+            top_row.addStretch(1)
+            button = QPushButton(btn_label)
+            button.setObjectName("TileActionBtn")
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(callback)
+            top_row.addWidget(button)
+            layout.addLayout(top_row)
             label = QLabel(title)
-            label.setStyleSheet("font-size:17px; font-weight:700")
+            label.setStyleSheet("font-size:15px; font-weight:700; color:#F2F6FC;")
             layout.addWidget(label)
             text = QLabel(desc)
             text.setObjectName("Muted")
             text.setWordWrap(True)
             layout.addWidget(text)
-            layout.addStretch(1)
-            button = QPushButton("Create  →")
-            button.setObjectName("PrimaryButton")
-            button.clicked.connect(callback)
-            layout.addWidget(button)
             cards.addWidget(card, 1)
         root.addLayout(cards)
 
+        # Subject filter bar + shelf header
         section = QHBoxLayout()
-        section_title = QLabel("Recent work")
-        section_title.setStyleSheet("font-size:20px; font-weight:700")
+        section.setSpacing(8)
+        section_title = QLabel("Library")
+        section_title.setStyleSheet("font-size:18px; font-weight:700; color:#F2F6FC;")
         section.addWidget(section_title)
+        section.addSpacing(8)
+        for subject in ("All", "Physics", "Chemistry", "Mathematics", "Favorites"):
+            pill = QPushButton(subject)
+            pill.setObjectName("SubjectPill")
+            pill.setCheckable(True)
+            pill.setChecked(subject == "All")
+            pill.setCursor(Qt.CursorShape.PointingHandCursor)
+            pill.clicked.connect(lambda _=False, s=subject: self._set_subject_filter(s))
+            section.addWidget(pill)
+            self.subject_filter_buttons[subject] = pill
         section.addStretch(1)
         self.document_count = QLabel("")
         self.document_count.setObjectName("Muted")
         section.addWidget(self.document_count)
         refresh = QPushButton()
-        refresh.setObjectName("IconButton")
-        refresh.setFixedSize(40, 40)
+        refresh.setObjectName("QuietButton")
+        refresh.setFixedSize(34, 34)
         refresh.setIcon(NotebookWindow.make_action_icon("REFRESH"))
-        refresh.setIconSize(QSize(18, 18))
-        refresh.setAccessibleName("Refresh recent work")
-        refresh.setToolTip("Refresh recent work")
+        refresh.setIconSize(QSize(16, 16))
+        refresh.setAccessibleName("Refresh library")
+        refresh.setToolTip("Refresh library")
         refresh.clicked.connect(self.refresh_documents)
         section.addWidget(refresh)
         root.addLayout(section)
+
         self.documents_list = QListWidget()
+        self.documents_list.setObjectName("DocumentShelf")
+        self.documents_list.setSpacing(4)
         self.documents_list.itemDoubleClicked.connect(self.open_selected_document)
         self.documents_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.documents_list.customContextMenuRequested.connect(self.show_document_context_menu)
         root.addWidget(self.documents_list, 1)
+
         footer = QHBoxLayout()
-        folder_label = QLabel("Stored locally on this device  ·  separate workspace for each profile")
+        folder_label = QLabel("Stored locally on this device  ·  Offline LaTeX & handwriting  ·  Private profile workspace")
         folder_label.setObjectName("Muted")
         footer.addWidget(folder_label)
         footer.addStretch(1)
         root.addLayout(footer)
         return page
+
+    def _set_subject_filter(self, subject: str) -> None:
+        self.active_subject_filter = subject
+        for name, pill in self.subject_filter_buttons.items():
+            pill.setChecked(name == subject)
+        self.refresh_documents()
 
     def open_dashboard(self):
         name = self.profile.get("name", "there") if self.profile else "there"
@@ -7281,13 +8301,80 @@ class WorkspaceWindow(QMainWindow):
             self.restore_encrypted_backup()
 
     def create_notebook(self):
-        title = self.ask_title("My notebook")
-        if not title:
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Create new notebook")
+        dialog.setMinimumWidth(420)
+        dialog.setStyleSheet(WORKSPACE_STYLE)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(24, 22, 24, 20)
+        layout.setSpacing(12)
+        heading = QLabel("New Notebook")
+        heading.setObjectName("Brand")
+        layout.addWidget(heading)
+        sub = QLabel("Pick a title, subject, and paper template.")
+        sub.setObjectName("Muted")
+        layout.addWidget(sub)
+
+        title_input = QLineEdit("My notebook")
+        title_input.selectAll()
+        layout.addWidget(title_input)
+
+        subject_combo = QComboBox()
+        subject_combo.addItems(["Physics", "Chemistry", "Mathematics", "General"])
+        layout.addWidget(QLabel("Subject"))
+        layout.addWidget(subject_combo)
+
+        template_combo = QComboBox()
+        template_combo.addItems([
+            "Dot grid",
+            "Graph grid",
+            "Coordinate plane",
+            "Hex grid (Chem)",
+            "Isometric 3D",
+            "Ruled",
+            "Cornell notes",
+            "Meeting notes",
+            "Weekly planner",
+            "A5",
+        ])
+        layout.addWidget(QLabel("Paper template"))
+        layout.addWidget(template_combo)
+
+        def sync_default_template(subj: str) -> None:
+            defaults = {
+                "Physics": "Graph grid",
+                "Chemistry": "Hex grid (Chem)",
+                "Mathematics": "Coordinate plane",
+                "General": "Dot grid",
+            }
+            if subj in defaults:
+                template_combo.setCurrentText(defaults[subj])
+
+        subject_combo.currentTextChanged.connect(sync_default_template)
+        sync_default_template(subject_combo.currentText())
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        create_btn = buttons.addButton("Create notebook  →", QDialogButtonBox.ButtonRole.AcceptRole)
+        create_btn.setObjectName("PrimaryButton")
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+
+        if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        templates = ["Dot grid", "Ruled", "Cornell notes", "Meeting notes", "Weekly planner", "A5"]
-        template, accepted = QInputDialog.getItem(self, "Choose a notebook template", "Start with:", templates, 0, False)
-        if accepted:
-            self.open_notebook(self.unique_path(title, ".rnote"), "notebook", template)
+        title = title_input.text().strip() or "Untitled notebook"
+        subject = subject_combo.currentText()
+        template = template_combo.currentText()
+        path = self.unique_path(title, ".rnote")
+        if subject != "General":
+            meta = self.workspace_index.setdefault(path.name, {})
+            meta["folder"] = subject
+            tags = list(meta.get("tags", []))
+            if subject not in tags:
+                tags.append(subject)
+            meta["tags"] = tags
+            self.save_workspace_index()
+        self.open_notebook(path, "notebook", template)
 
     def create_whiteboard(self):
         title = self.ask_title("My whiteboard")
@@ -7302,6 +8389,7 @@ class WorkspaceWindow(QMainWindow):
         window = NotebookWindow(
             path, document_type, self.refresh_documents, self.workspace_dir / "settings.ini", template_name,
             on_open_study_source=self.open_study_source,
+            on_back_to_workspace=self.return_to_dashboard,
             parent=self.document_stack,
         )
         window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
@@ -7361,6 +8449,11 @@ class WorkspaceWindow(QMainWindow):
                 payload = json.loads(path.read_text(encoding="utf-8"))
                 for page in payload.get("pages", []):
                     pieces.extend((str(page.get("title", "")), str(page.get("source_text", "")), str(page.get("ocr_text", ""))))
+                    for drawing in page.get("drawings", []):
+                        if isinstance(drawing, dict) and drawing.get("kind") == "latex":
+                            pieces.append(str(drawing.get("latex", "")))
+                        elif isinstance(drawing, dict) and drawing.get("kind") in ("canvas-text", "text"):
+                            pieces.append(str(drawing.get("text", "")))
             else:
                 pieces.append(path.read_text(encoding="utf-8", errors="ignore"))
         except (OSError, json.JSONDecodeError, AttributeError, TypeError):
@@ -7373,32 +8466,46 @@ class WorkspaceWindow(QMainWindow):
         self.documents_list.clear()
         query = self.search_input.text().casefold().strip() if hasattr(self, "search_input") else ""
         terms = [term for term in query.split() if term]
+        subject_filter = getattr(self, "active_subject_filter", "All")
         for path in self.document_files():
             metadata = self.document_metadata(path)
             searchable = self.searchable_document_text(path)
-            metadata_text = " ".join(metadata.get("tags", [])) + " " + str(metadata.get("folder", ""))
+            tags_list = list(metadata.get("tags", []))
+            folder = str(metadata.get("folder", ""))
+            metadata_text = " ".join(tags_list) + " " + folder
+            if subject_filter == "Favorites" and not metadata.get("favorite"):
+                continue
+            elif subject_filter not in ("All", "Favorites"):
+                haystack = (metadata_text + " " + path.stem).casefold()
+                if subject_filter.casefold() not in haystack:
+                    continue
             if terms and not all(term in searchable.casefold() or term in metadata_text.casefold() for term in terms):
                 continue
-            kind = "Whiteboard" if path.suffix == ".rboard" else "Notebook" if path.suffix == ".rnote" else {".py": "Python file", ".md": "Markdown", ".txt": "Text file"}.get(path.suffix.lower(), "Text file")
+            kind = "Whiteboard" if path.suffix == ".rboard" else "Notebook" if path.suffix == ".rnote" else {".py": "Python", ".md": "Markdown", ".txt": "Text"}.get(path.suffix.lower(), "Text")
             try:
-                modified = datetime.fromtimestamp(path.stat().st_mtime).strftime("%b %d  ·  %I:%M %p")
+                modified = datetime.fromtimestamp(path.stat().st_mtime).strftime("%b %d · %I:%M %p")
             except OSError:
                 modified = ""
-            tags = ", ".join(metadata.get("tags", []))
-            folder = str(metadata.get("folder", ""))
+            badge_icon = "◇" if path.suffix == ".rboard" else "✎" if path.suffix == ".rnote" else "‹/›"
             favorite_marker = "★  " if metadata.get("favorite") else ""
-            details = "     ·     ".join(part for part in (kind, folder, ("#" + "  #".join(metadata.get("tags", []))) if tags else "", modified) if part)
+            tag_str = "  ".join(f"#{t}" for t in tags_list[:3]) if tags_list else ""
+            details = "   ·   ".join(part for part in (kind, folder, tag_str, modified) if part)
             backlinks = [name for name, record in self.workspace_index.items() if path.name in record.get("links", [])]
             if backlinks:
-                details += f"     ·     linked from {len(backlinks)}"
-            item = QListWidgetItem(f"{favorite_marker}{path.stem}\n{details}")
+                details += f"   ·   {len(backlinks)} backlink{'s' if len(backlinks) != 1 else ''}"
+            item = QListWidgetItem(f"{favorite_marker}{badge_icon}   {path.stem}\n      {details}")
             item.setData(Qt.ItemDataRole.UserRole, str(path))
             self.documents_list.addItem(item)
         count = self.documents_list.count()
         self.document_count.setText(f"{count} result{'s' if count != 1 else ''}" if terms else f"{count} item{'s' if count != 1 else ''}")
         self.update_study_review_button()
         if count == 0:
-            message = "Your workspace is ready. Create a notebook, text file, or whiteboard to begin." if not terms else "No local notes matched that search."
+            if terms:
+                message = "No local notes matched that search."
+            elif subject_filter != "All":
+                message = f"No {subject_filter} notes yet. Click '+ New' above to create one."
+            else:
+                message = "Your library is ready. Create a notebook, whiteboard, or text file to begin."
             self.documents_list.addItem(message)
 
     def open_selected_document(self, item):

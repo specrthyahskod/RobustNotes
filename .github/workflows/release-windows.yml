@@ -1,0 +1,82 @@
+name: Release Windows Installer
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 0.4.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -r packaging/requirements-build.txt
+
+      - name: Install Inno Setup 7
+        shell: pwsh
+        run: |
+          winget install --id JRSoftware.InnoSetup.7 -e -s winget --accept-source-agreements --accept-package-agreements --silent
+
+      - name: Determine release version
+        id: meta
+        shell: pwsh
+        run: |
+          $raw = "${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}"
+          $version = $raw.TrimStart('v', 'V')
+          if ($version -notmatch '^\d+\.\d+\.\d+([-.][0-9A-Za-z.-]+)?$') {
+            throw "Invalid version string: $version"
+          }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=v$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Sync version into canvas_app.py and RobustNotes.iss
+        shell: pwsh
+        run: |
+          $v = "${{ steps.meta.outputs.version }}"
+          (Get-Content canvas_app.py -Raw) -replace '(?m)^APP_VERSION\s*=\s*"[^"]+"', "APP_VERSION = `"$v`"" | Set-Content canvas_app.py -NoNewline
+          (Get-Content packaging/RobustNotes.iss -Raw) -replace '(?m)^#define AppVersion "[^"]+"', "#define AppVersion `"$v`"" | Set-Content packaging/RobustNotes.iss -NoNewline
+
+      - name: Build Windows executable and installer
+        shell: pwsh
+        run: |
+          .\packaging\build_windows.ps1
+
+      - name: Generate SHA-256 checksum
+        shell: pwsh
+        run: |
+          $v = "${{ steps.meta.outputs.version }}"
+          $installer = "packaging/output/RobustNotes-Setup-$v.exe"
+          $hash = (Get-FileHash -Path $installer -Algorithm SHA256).Hash.ToLower()
+          "$hash  RobustNotes-Setup-$v.exe" | Out-File -FilePath "$installer.sha256" -Encoding ascii
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: RobustNotes v${{ steps.meta.outputs.version }}
+          generate_release_notes: true
+          files: |
+            packaging/output/RobustNotes-Setup-${{ steps.meta.outputs.version }}.exe
+            packaging/output/RobustNotes-Setup-${{ steps.meta.outputs.version }}.exe.sha256
