@@ -33,7 +33,7 @@ from typing import Any, Optional, Sequence, TypedDict, cast
 from urllib.parse import urlencode, urlparse
 
 
-APP_VERSION = "0.5.0"
+APP_VERSION = "0.6.0"
 UPDATE_REPOSITORY = "specrthyahskod/RobustNotes"
 
 
@@ -1018,7 +1018,8 @@ def extract_handwriting_line_crops(image_png: bytes):
     if raw_image is None:
         raise RuntimeError("The current page could not be prepared for handwriting recognition.")
     gray = cv2.cvtColor(raw_image, cv2.COLOR_BGR2GRAY)
-    threshold_mode = cv2.THRESH_BINARY if float(np.mean(gray)) < 128 else cv2.THRESH_BINARY_INV
+    is_dark_board = float(np.mean(gray)) < 128
+    threshold_mode = cv2.THRESH_BINARY if is_dark_board else cv2.THRESH_BINARY_INV
     binary = cv2.threshold(gray, 0, 255, threshold_mode | cv2.THRESH_OTSU)[1]
     component_count, component_labels, component_stats, _ = cv2.connectedComponentsWithStats(
         binary, connectivity=8
@@ -1060,9 +1061,14 @@ def extract_handwriting_line_crops(image_png: bytes):
         crop_top = max(0, top - 16)
         crop_bottom = min(height, bottom + 16)
         if right - left >= 12 and crop_bottom - crop_top >= 8:
-            crops.append(
-                Image.fromarray(cv2.cvtColor(raw_image[crop_top:crop_bottom, left:right], cv2.COLOR_BGR2RGB))
-            )
+            if is_dark_board:
+                # TrOCR expects dark ink on a light background; invert smart-board
+                # chalk/neon ink crops cleanly to crisp black-on-white.
+                clean_bw = cv2.bitwise_not(binary[crop_top:crop_bottom, left:right])
+                rgb_crop = cv2.cvtColor(clean_bw, cv2.COLOR_GRAY2RGB)
+            else:
+                rgb_crop = cv2.cvtColor(raw_image[crop_top:crop_bottom, left:right], cv2.COLOR_BGR2RGB)
+            crops.append(Image.fromarray(rgb_crop))
     if not crops:
         raise RuntimeError("No readable handwriting lines were found.")
     return crops
@@ -1230,34 +1236,38 @@ class FunkwhaleMusicPlayerDialog(QDialog):
         # Keep the Subsonic API password in memory only; it is not written to QSettings.
         self.password = ""
         self.setWindowTitle("RobustNotes · Study Music")
-        self.setMinimumSize(640, 620)
-        self.resize(760, 760)
+        self.setMinimumSize(620, 600)
+        self.resize(700, 680)
         root = QVBoxLayout(self)
-        root.setContentsMargins(22, 20, 22, 18)
-        root.setSpacing(10)
+        root.setContentsMargins(24, 20, 24, 18)
+        root.setSpacing(12)
 
         header = QHBoxLayout()
+        header.setSpacing(8)
+        title_col = QVBoxLayout()
+        title_col.setSpacing(1)
+        eyebrow = QLabel("FOCUS AUDIO  ·  BACKGROUND PLAYBACK")
+        eyebrow.setObjectName("Eyebrow")
+        title_col.addWidget(eyebrow)
         title = QLabel("Study Music")
         title.setObjectName("Brand")
-        header.addWidget(title)
-        header.addStretch(1)
-        self.connection_status = QLabel("Ready to search")
-        self.connection_status.setObjectName("Muted")
-        header.addWidget(self.connection_status)
+        title_col.addWidget(title)
+        header.addLayout(title_col, 1)
+
         self.source_combo = QComboBox()
         self.source_combo.addItem("My music files", "local")
         self.source_combo.addItem("Funkwhale library", "funkwhale")
         self.source_combo.currentIndexChanged.connect(self.change_source)
+        self.source_combo.setMinimumWidth(148)
         header.addWidget(self.source_combo)
         self.configure_button = QPushButton("Connect…")
         self.configure_button.clicked.connect(self.configure_connection)
         header.addWidget(self.configure_button)
         root.addLayout(header)
 
-        intro = QLabel("A quiet soundtrack for focused work. Close this window to get your page back—music keeps playing in the background.")
-        intro.setObjectName("Muted")
-        intro.setWordWrap(True)
-        root.addWidget(intro)
+        self.connection_status = QLabel("Ready to play · close anytime to keep music playing")
+        self.connection_status.setObjectName("Muted")
+        root.addWidget(self.connection_status)
 
         self.server_label = QLabel(self.server_url)
         self.server_label.setObjectName("Muted")
@@ -1402,23 +1412,34 @@ class FunkwhaleMusicPlayerDialog(QDialog):
         player_layout.addLayout(transport)
         root.addWidget(player_card)
 
-        focus_row = QHBoxLayout()
-        focus_label = QLabel("Focus session")
-        focus_label.setObjectName("Muted")
+        focus_card = QFrame()
+        focus_card.setObjectName("Card")
+        focus_row = QHBoxLayout(focus_card)
+        focus_row.setContentsMargins(14, 10, 14, 10)
+        focus_row.setSpacing(8)
+        focus_label = QLabel("FOCUS TIMER")
+        focus_label.setObjectName("Eyebrow")
         focus_row.addWidget(focus_label)
         self.focus_duration = QComboBox()
-        self.focus_duration.addItem("25 minutes", 25)
-        self.focus_duration.addItem("50 minutes", 50)
-        self.focus_duration.addItem("90 minutes", 90)
+        self.focus_duration.addItem("25 min", 25)
+        self.focus_duration.addItem("50 min", 50)
+        self.focus_duration.addItem("90 min", 90)
         focus_row.addWidget(self.focus_duration)
-        self.focus_button = QPushButton("Start focus")
+        for mins in (25, 50, 90):
+            pill = QPushButton(f"{mins}m")
+            pill.setObjectName("TileActionBtn")
+            pill.setCursor(Qt.CursorShape.PointingHandCursor)
+            pill.clicked.connect(lambda _=False, m=mins: self.focus_duration.setCurrentIndex(self.focus_duration.findData(m)))
+            focus_row.addWidget(pill)
+        self.focus_button = QPushButton("Start")
+        self.focus_button.setObjectName("PrimaryButton")
         self.focus_button.setToolTip("Start a study timer; playback pauses when it ends")
         self.focus_button.clicked.connect(self.toggle_focus_session)
         focus_row.addWidget(self.focus_button)
-        self.focus_status = QLabel("Music and timer are optional")
+        self.focus_status = QLabel("Idle")
         self.focus_status.setObjectName("Muted")
         focus_row.addWidget(self.focus_status, 1)
-        root.addLayout(focus_row)
+        root.addWidget(focus_card)
 
         self.player: Any = None
         self.audio_output: Any = None
@@ -1890,13 +1911,13 @@ class Theme(TypedDict):
 
 THEMES: dict[str, Theme] = {
     "Cyber Cyan": {
-        "canvas": "#0F131A",
-        "surface": "#161B24",
-        "surface_alt": "#1F2633",
-        "border": "#2B3445",
+        "canvas": "#0B0E14",
+        "surface": "#11161F",
+        "surface_alt": "#18202D",
+        "border": "#242E3F",
         "accent": "#48DDF0",
-        "text": "#F2F4F8",
-        "muted": "#A3AAB8",
+        "text": "#F2F6FC",
+        "muted": "#8B9BB0",
         "swatches": ["#FFFFFF", "#38E8FF", "#FFE066", "#5CE69A", "#FF6B81", "#C09BFF"],
     },
     "Emerald Studio": {
@@ -3167,7 +3188,8 @@ class SmoothCanvasView(QGraphicsView):
         self.pen_color = QColor("#FFFFFF")
         self.accent_color = QColor("#48DDF0")
         self.pen_width = 3.0
-        self.stroke_stabilization = 0.35
+        # Locked optimal iPad-like EMA stroke stabilization for silky handwriting
+        self.stroke_stabilization = 0.42
         self.eraser_radius = 16.0
         self._stabilized_point: Optional[QPointF] = None
         self._tablet_points: list[QPointF] = []
@@ -3214,7 +3236,7 @@ class SmoothCanvasView(QGraphicsView):
         if not scene or self.viewport().width() <= 0 or self.viewport().height() <= 0:
             return
         self.resetTransform()
-        margin = 28
+        margin = 10
         self.fitInView(scene.page_rect.adjusted(-margin, -margin, margin, margin), Qt.AspectRatioMode.KeepAspectRatio)
         self.fit_mode = "page"
         self.current_zoom = self.transform().m11()
@@ -3222,7 +3244,7 @@ class SmoothCanvasView(QGraphicsView):
 
     def fit_page_width(self) -> None:
         scene = self.current_page_scene()
-        available_width = self.viewport().width() - 28
+        available_width = self.viewport().width() - 8
         if scene is None or available_width <= 0 or scene.page_rect.width() <= 0:
             return
         self.resetTransform()
@@ -4207,7 +4229,8 @@ class NotebookWindow(QMainWindow):
         self.imported_pdf_texts: list[tuple[str, str]] = []
         self.ai_history: list[dict[str, str]] = []
         self.ai_task_mode: Optional[str] = None
-        self._pages_sidebar_visible = True
+        # Start with sidebars collapsed so the pitch-black slide fills the screen
+        self._pages_sidebar_visible = False
         study_root = (
             Path(settings_path).parent
             if settings_path is not None
@@ -4270,6 +4293,7 @@ class NotebookWindow(QMainWindow):
         body_layout.setSpacing(0)
 
         self.sidebar_widget = self.build_left_sidebar()
+        self.sidebar_widget.setVisible(False)
         body_layout.addWidget(self.sidebar_widget)
 
         self.canvas = SmoothCanvasView()
@@ -4291,6 +4315,7 @@ class NotebookWindow(QMainWindow):
         body_layout.addWidget(self.canvas, 1)
         self.zoom_hud = self.build_zoom_hud()
         self.ai_sidebar = self.build_ai_sidebar()
+        self.ai_sidebar.setVisible(False)
         body_layout.addWidget(self.ai_sidebar)
         root_layout.addWidget(body, 1)
 
@@ -4350,7 +4375,7 @@ class NotebookWindow(QMainWindow):
         self.pages_toggle_btn = QPushButton()
         self.pages_toggle_btn.setObjectName("HeaderIconBtn")
         self.pages_toggle_btn.setCheckable(True)
-        self.pages_toggle_btn.setChecked(True)
+        self.pages_toggle_btn.setChecked(False)
         self.pages_toggle_btn.setFixedSize(30, 30)
         self.pages_toggle_btn.setIcon(self.make_action_icon("PAGES"))
         self.pages_toggle_btn.setIconSize(QSize(17, 17))
@@ -4418,7 +4443,7 @@ class NotebookWindow(QMainWindow):
         self.ai_toggle_btn = QPushButton("AI")
         self.ai_toggle_btn.setObjectName("HeaderTogglePill")
         self.ai_toggle_btn.setCheckable(True)
-        self.ai_toggle_btn.setChecked(True)
+        self.ai_toggle_btn.setChecked(False)
         self.ai_toggle_btn.setFixedHeight(30)
         self.ai_toggle_btn.setMinimumWidth(40)
         self.ai_toggle_btn.setAccessibleName("RobustNotes AI")
@@ -4746,71 +4771,88 @@ class NotebookWindow(QMainWindow):
     def build_ai_sidebar(self) -> QWidget:
         panel = QWidget()
         panel.setObjectName("AISidebar")
-        panel.setFixedWidth(350)
+        panel.setFixedWidth(340)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(14, 14, 14, 12)
-        layout.setSpacing(10)
+        layout.setSpacing(9)
 
         header = QHBoxLayout()
         title_stack = QVBoxLayout()
         title_stack.setSpacing(1)
-        title = QLabel("RobustNotes AI")
+        title = QLabel("AI Study Helper")
         title.setObjectName("AIHeading")
         title_stack.addWidget(title)
-        title_kicker = QLabel("LOCAL STUDY ASSISTANT")
+        title_kicker = QLabel("LOCAL · PRIVATE · STEM-READY")
         title_kicker.setObjectName("SmallSectionLabel")
         title_stack.addWidget(title_kicker)
         header.addLayout(title_stack)
         header.addStretch(1)
-        self.ai_close_btn = QPushButton("×")
-        self.ai_close_btn.setObjectName("AIHideButton")
-        self.ai_close_btn.setFixedSize(30, 30)
-        self.ai_close_btn.setToolTip("Hide RobustNotes AI")
-        self.ai_close_btn.clicked.connect(lambda: self.ai_toggle_btn.setChecked(False))
-        header.addWidget(self.ai_close_btn)
         self.ai_model_btn = QPushButton("Model")
         self.ai_model_btn.setObjectName("AIKeyButton")
-        self.ai_model_btn.setToolTip("Configure your local RobustNotes SLM")
+        self.ai_model_btn.setToolTip("Configure your local Ollama / SLM endpoint")
         self.ai_model_btn.clicked.connect(self.configure_local_model)
         header.addWidget(self.ai_model_btn)
+        self.ai_close_btn = QPushButton("×")
+        self.ai_close_btn.setObjectName("AIHideButton")
+        self.ai_close_btn.setFixedSize(28, 28)
+        self.ai_close_btn.setToolTip("Hide AI Study Helper")
+        self.ai_close_btn.clicked.connect(lambda: self.ai_toggle_btn.setChecked(False))
+        header.addWidget(self.ai_close_btn)
         layout.addLayout(header)
 
-        self.ai_context_label = QLabel("Grounded in the current page and imported PDFs")
+        self.ai_context_label = QLabel("Grounded in the current slide and imported PDFs")
         self.ai_context_label.setObjectName("AIContextLabel")
         self.ai_context_label.setWordWrap(True)
         layout.addWidget(self.ai_context_label)
 
-        self.study_pack_button = QPushButton("✧  Create study pack")
+        # Quick 1-click STEM action pills
+        quick_grid = QGridLayout()
+        quick_grid.setSpacing(6)
+        self.study_pack_button = QPushButton("✧  Study pack")
         self.study_pack_button.setObjectName("AISendButton")
-        self.study_pack_button.setMinimumHeight(40)
-        self.study_pack_button.setToolTip("Generate an editable summary, key ideas, and evidence-backed review cards from selected pages")
+        self.study_pack_button.setMinimumHeight(34)
+        self.study_pack_button.setToolTip("Generate summary, key ideas & review cards from selected slides")
         self.study_pack_button.clicked.connect(self.generate_study_pack)
-        layout.addWidget(self.study_pack_button)
+        quick_grid.addWidget(self.study_pack_button, 0, 0)
 
-        self.ocr_button = QPushButton("Recognize handwriting")
+        self.ocr_button = QPushButton("✎  OCR slide")
         self.ocr_button.setObjectName("AIActionButton")
-        self.ocr_button.setToolTip("Read handwriting on the current page using a local transformer model")
+        self.ocr_button.setMinimumHeight(34)
+        self.ocr_button.setToolTip("Transcribe white/neon handwriting on this black slide with local TrOCR")
         self.ocr_button.clicked.connect(self.recognize_handwriting)
-        layout.addWidget(self.ocr_button)
+        quick_grid.addWidget(self.ocr_button, 0, 1)
+
+        explain_btn = QPushButton("Explain steps")
+        explain_btn.setObjectName("AIActionButton")
+        explain_btn.setMinimumHeight(32)
+        explain_btn.clicked.connect(lambda: self._quick_ai_prompt("Explain the derivations and concepts on this slide step by step."))
+        quick_grid.addWidget(explain_btn, 1, 0)
+
+        quiz_btn = QPushButton("Quiz me")
+        quiz_btn.setObjectName("AIActionButton")
+        quiz_btn.setMinimumHeight(32)
+        quiz_btn.clicked.connect(lambda: self._quick_ai_prompt("Create 3 short high-school STEM practice questions based on this slide with answers."))
+        quick_grid.addWidget(quiz_btn, 1, 1)
+        layout.addLayout(quick_grid)
 
         self.ai_chat_view = QTextBrowser()
         self.ai_chat_view.setObjectName("AIChatView")
         self.ai_chat_view.setOpenExternalLinks(True)
         self.ai_chat_view.append(
-            '<div class="assistant"><b>RobustNotes AI</b><br>'
-            "Ask about your handwritten page, diagrams, or text in an imported PDF. "
-            "Questions and page context stay on this computer and are sent to your configured local model.</div>"
+            '<div class="assistant"><b>AI Study Helper</b><br>'
+            "Ask about your handwritten Physics, Chemistry, or Math slide, "
+            "or tap a quick action above. Everything stays local on this PC.</div>"
         )
         layout.addWidget(self.ai_chat_view, 1)
 
-        self.ai_status_label = QLabel(f"Local model · {self.ai_model}")
+        self.ai_status_label = QLabel(f"Model · {self.ai_model}")
         self.ai_status_label.setObjectName("AIStatusLabel")
         layout.addWidget(self.ai_status_label)
 
         self.chat_input = QTextEdit()
         self.chat_input.setObjectName("AIInput")
-        self.chat_input.setPlaceholderText("Ask something about these notes…")
-        self.chat_input.setFixedHeight(82)
+        self.chat_input.setPlaceholderText("Ask about this slide…")
+        self.chat_input.setFixedHeight(74)
         layout.addWidget(self.chat_input)
 
         actions = QHBoxLayout()
@@ -4826,6 +4868,10 @@ class NotebookWindow(QMainWindow):
         actions.addWidget(self.ai_send_button)
         layout.addLayout(actions)
         return panel
+
+    def _quick_ai_prompt(self, prompt: str) -> None:
+        self.chat_input.setPlainText(prompt)
+        self.send_ai_message()
 
     def build_zoom_hud(self) -> QWidget:
         hud = QWidget(self.canvas)
@@ -5868,33 +5914,18 @@ class NotebookWindow(QMainWindow):
             title.setObjectName("PanelHeading")
             self.sub_options_widget.sub_layout.addWidget(title)
             current = self.canvas.pen_width
-            self.stroke_value_label = QLabel(f"{round(current)}")
-            self.stroke_value_label.setMinimumWidth(20)
+            self.stroke_value_label = QLabel(f"{round(current)} px")
+            self.stroke_value_label.setMinimumWidth(32)
             self.sub_options_widget.sub_layout.addWidget(self.stroke_value_label)
             slider = QSlider(Qt.Orientation.Horizontal)
             slider.setRange(1, 20)
             slider.setValue(max(1, min(20, round(current))))
             slider.valueChanged.connect(self.on_size_changed)
             self.stroke_slider = slider
-            slider.setFixedWidth(74)
+            slider.setFixedWidth(92)
             self.sub_options_widget.sub_layout.addWidget(slider)
 
-            smooth_title = QLabel("SMOOTH")
-            smooth_title.setObjectName("PanelHeading")
-            self.sub_options_widget.sub_layout.addWidget(smooth_title)
-            smooth_pct = round(self.canvas.stroke_stabilization * 100)
-            self.smooth_value_label = QLabel(f"{smooth_pct}%")
-            self.smooth_value_label.setMinimumWidth(30)
-            self.sub_options_widget.sub_layout.addWidget(self.smooth_value_label)
-            smooth_slider = QSlider(Qt.Orientation.Horizontal)
-            smooth_slider.setRange(0, 90)
-            smooth_slider.setValue(smooth_pct)
-            smooth_slider.setFixedWidth(64)
-            smooth_slider.setToolTip("Stroke stabilization & ink smoothness")
-            smooth_slider.valueChanged.connect(self.on_stabilization_changed)
-            self.sub_options_widget.sub_layout.addWidget(smooth_slider)
-
-            self.sub_options_widget.setFixedSize(560, 42)
+            self.sub_options_widget.setFixedSize(415, 40)
             self.sub_options_widget.show()
 
         elif mode_id == "PENCIL":
@@ -5910,22 +5941,9 @@ class NotebookWindow(QMainWindow):
             slider.setValue(max(1, min(20, round(current))))
             slider.valueChanged.connect(self.on_size_changed)
             self.stroke_slider = slider
-            slider.setFixedWidth(92)
+            slider.setFixedWidth(108)
             self.sub_options_widget.sub_layout.addWidget(slider)
-            smooth_title = QLabel("SMOOTH")
-            smooth_title.setObjectName("PanelHeading")
-            self.sub_options_widget.sub_layout.addWidget(smooth_title)
-            smooth_pct = round(self.canvas.stroke_stabilization * 100)
-            self.smooth_value_label = QLabel(f"{smooth_pct}%")
-            self.smooth_value_label.setMinimumWidth(30)
-            self.sub_options_widget.sub_layout.addWidget(self.smooth_value_label)
-            smooth_slider = QSlider(Qt.Orientation.Horizontal)
-            smooth_slider.setRange(0, 90)
-            smooth_slider.setValue(smooth_pct)
-            smooth_slider.setFixedWidth(68)
-            smooth_slider.valueChanged.connect(self.on_stabilization_changed)
-            self.sub_options_widget.sub_layout.addWidget(smooth_slider)
-            self.sub_options_widget.setFixedSize(415, 42)
+            self.sub_options_widget.setFixedSize(230, 40)
             self.sub_options_widget.show()
 
         elif mode_id == "HIGHLIGHTER":
