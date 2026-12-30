@@ -34,7 +34,7 @@ from typing import Any, Optional, Sequence, TypedDict, cast
 from urllib.parse import urlencode, urlparse
 
 
-APP_VERSION = "0.9.1"
+APP_VERSION = "1.0.0"
 UPDATE_REPOSITORY = "specrthyahskod/RobustNotes"
 
 
@@ -1267,6 +1267,90 @@ class FunkwhaleMusicRequestWorker(QThread):
             self.failed.emit(self.operation, str(error))
 
 
+try:
+    from PySide6.QtWebEngineWidgets import QWebEngineView
+    from PySide6.QtWebEngineCore import QWebEngineProfile, QWebEnginePage
+
+    HAS_WEB_ENGINE = True
+except ImportError:
+    QWebEngineView = None
+    QWebEngineProfile = None
+    QWebEnginePage = None
+    HAS_WEB_ENGINE = False
+
+
+def make_service_logo_icon(service: str, size: int = 44) -> QIcon:
+    """Draw crisp brand-style vector icons for Spotify, Apple Music, Deezer, and YouTube Music."""
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    s = float(size)
+    if service == "spotify":
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#1DB954"))
+        p.drawEllipse(QRectF(2, 2, s - 4, s - 4))
+        p.setPen(QPen(QColor("#0A0A0A"), max(2.2, s * 0.085), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for y_off, w_fac in [(0.38, 0.56), (0.53, 0.46), (0.67, 0.36)]:
+            path = QPainterPath(QPointF(s * (0.5 - w_fac * 0.5), s * y_off))
+            path.quadTo(QPointF(s * 0.52, s * (y_off - 0.10)), QPointF(s * (0.5 + w_fac * 0.5), s * (y_off + 0.02)))
+            p.drawPath(path)
+    elif service == "apple":
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#FA243C"))
+        p.drawRoundedRect(QRectF(2, 2, s - 4, s - 4), s * 0.24, s * 0.24)
+        p.setPen(QPen(QColor("#FFFFFF"), max(2.2, s * 0.08), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawEllipse(QPointF(s * 0.34, s * 0.69), s * 0.09, s * 0.07)
+        p.drawEllipse(QPointF(s * 0.66, s * 0.62), s * 0.09, s * 0.07)
+        p.drawLine(QPointF(s * 0.41, s * 0.68), QPointF(s * 0.41, s * 0.31))
+        p.drawLine(QPointF(s * 0.73, s * 0.61), QPointF(s * 0.73, s * 0.24))
+        p.drawLine(QPointF(s * 0.41, s * 0.31), QPointF(s * 0.73, s * 0.24))
+    elif service == "deezer":
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#16161C"))
+        p.drawRoundedRect(QRectF(2, 2, s - 4, s - 4), s * 0.24, s * 0.24)
+        bars = [
+            (0.20, 0.46, "#A238FF"),
+            (0.37, 0.64, "#7C3AED"),
+            (0.54, 0.54, "#C084FC"),
+            (0.71, 0.38, "#38BDF8"),
+        ]
+        bw = s * 0.11
+        for x_fac, h_fac, hex_c in bars:
+            bh = s * h_fac
+            p.setBrush(QColor(hex_c))
+            p.drawRoundedRect(QRectF(s * x_fac, s * 0.82 - bh, bw, bh), bw * 0.4, bw * 0.4)
+    elif service == "youtube":
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#FF0033"))
+        p.drawEllipse(QRectF(2, 2, s - 4, s - 4))
+        p.setPen(QPen(QColor("#FFFFFF"), max(1.8, s * 0.06)))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QRectF(s * 0.22, s * 0.22, s * 0.56, s * 0.56))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#FFFFFF"))
+        tri = QPolygonF([QPointF(s * 0.43, s * 0.35), QPointF(s * 0.43, s * 0.65), QPointF(s * 0.66, s * 0.50)])
+        p.drawPolygon(tri)
+    elif service == "focus":
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#14303B"))
+        p.drawEllipse(QRectF(2, 2, s - 4, s - 4))
+        p.setPen(QPen(QColor("#48DDF0"), max(2.0, s * 0.075), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        for x_fac, h_fac in [(0.30, 0.24), (0.43, 0.44), (0.57, 0.34), (0.70, 0.22)]:
+            p.drawLine(QPointF(s * x_fac, s * (0.5 - h_fac / 2)), QPointF(s * x_fac, s * (0.5 + h_fac / 2)))
+    else:
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#1F2937"))
+        p.drawRoundedRect(QRectF(2, 2, s - 4, s - 4), s * 0.24, s * 0.24)
+        p.setPen(QPen(QColor("#5CE69A"), max(2.0, s * 0.08), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.drawLine(QPointF(s * 0.38, s * 0.72), QPointF(s * 0.38, s * 0.28))
+        p.drawLine(QPointF(s * 0.38, s * 0.28), QPointF(s * 0.68, s * 0.36))
+    p.end()
+    return QIcon(pm)
+
+
 class FunkwhaleMusicPlayerDialog(QDialog):
     """Study player for local audio and a user-owned or community Funkwhale pod."""
 
@@ -1315,53 +1399,104 @@ class FunkwhaleMusicPlayerDialog(QDialog):
         header.addWidget(self.configure_button)
         root.addLayout(header)
 
-        self.connection_status = QLabel("Open Spotify, Apple Music, or Deezer in your browser — or play offline focus soundscapes & local files.")
+        self.connection_status = QLabel("Sign in once inside the pod — songs play directly inside RobustNotes.")
         self.connection_status.setObjectName("Muted")
         self.connection_status.setWordWrap(True)
         root.addWidget(self.connection_status)
 
-        # Streaming Web Player Launcher (redirects to user's browser for secure login)
+        # Sleek Brand Logo Switcher + Embedded In-App Web Player (plays INSIDE the app!)
         streaming_card = QFrame()
         streaming_card.setObjectName("Card")
         streaming_layout = QVBoxLayout(streaming_card)
-        streaming_layout.setContentsMargins(14, 10, 14, 10)
+        streaming_layout.setContentsMargins(12, 10, 12, 10)
         streaming_layout.setSpacing(8)
-        st_title = QLabel("WEB MUSIC SERVICES  ·  SIGN IN VIA BROWSER")
-        st_title.setObjectName("Eyebrow")
-        streaming_layout.addWidget(st_title)
 
         svc_row = QHBoxLayout()
-        svc_row.setSpacing(8)
-        for label, color, url in [
-            ("Spotify", "#1DB954", "https://open.spotify.com/"),
-            ("Apple Music", "#FA243C", "https://music.apple.com/"),
-            ("Deezer", "#A238FF", "https://www.deezer.com/"),
-            ("YouTube Music", "#FF4E45", "https://music.youtube.com/"),
+        svc_row.setSpacing(6)
+        self.service_buttons: dict[str, QPushButton] = {}
+        for key, label, color, url in [
+            ("spotify", "Spotify", "#1DB954", "https://open.spotify.com/"),
+            ("apple", "Apple Music", "#FA243C", "https://music.apple.com/"),
+            ("deezer", "Deezer", "#A238FF", "https://www.deezer.com/"),
+            ("youtube", "YT Music", "#FF0033", "https://music.youtube.com/"),
         ]:
-            btn = QPushButton(f"↗  {label}")
+            btn = QPushButton(f"  {label}")
+            btn.setCheckable(True)
+            btn.setIcon(make_service_logo_icon(key, 28))
+            btn.setIconSize(QSize(20, 20))
+            btn.setFixedHeight(36)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setToolTip(f"Open {label} in your browser to sign in and listen")
+            btn.setToolTip(f"Play {label} directly inside RobustNotes")
             btn.setStyleSheet(
                 f"QPushButton {{ background: rgba(255,255,255,0.05); color: #F8FAFC; "
-                f"border: 1px solid {color}; border-radius: 9px; padding: 7px 10px; font-weight: 700; }}"
-                f"QPushButton:hover {{ background: {color}; color: #090D14; }}"
+                f"border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; padding: 4px 10px; font-weight: 700; }}"
+                f"QPushButton:hover {{ border-color: {color}; background: rgba(255,255,255,0.09); }}"
+                f"QPushButton:checked {{ border: 1.5px solid {color}; background: rgba(255,255,255,0.12); color: #FFFFFF; }}"
             )
-            btn.clicked.connect(lambda _=False, u=url, n=label: self._open_streaming_service(n, u))
+            btn.clicked.connect(lambda _=False, k=key, u=url, n=label: self._open_streaming_service(n, u, k))
             svc_row.addWidget(btn, 1)
+            self.service_buttons[key] = btn
         streaming_layout.addLayout(svc_row)
 
-        link_row = QHBoxLayout()
+        # Compact embedded browser toolbar + URL/playlist bar
+        nav_row = QHBoxLayout()
+        nav_row.setSpacing(6)
+        back_wbtn = QPushButton("←")
+        back_wbtn.setFixedSize(32, 32)
+        reload_wbtn = QPushButton("↻")
+        reload_wbtn.setFixedSize(32, 32)
+        nav_row.addWidget(back_wbtn)
+        nav_row.addWidget(reload_wbtn)
         self.custom_playlist_url = QLineEdit(str(settings.value("customMusicPlaylistUrl", "")))
-        self.custom_playlist_url.setPlaceholderText("Paste a shared Spotify / Apple Music / Deezer playlist link…")
-        link_row.addWidget(self.custom_playlist_url, 1)
-        open_link_btn = QPushButton("Open link  ↗")
+        self.custom_playlist_url.setPlaceholderText("Paste a Spotify / Apple Music / Deezer / YT Music link…")
+        self.custom_playlist_url.returnPressed.connect(self._open_custom_playlist_url)
+        nav_row.addWidget(self.custom_playlist_url, 1)
+        open_link_btn = QPushButton("Load")
         open_link_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         open_link_btn.clicked.connect(self._open_custom_playlist_url)
-        link_row.addWidget(open_link_btn)
-        streaming_layout.addLayout(link_row)
+        nav_row.addWidget(open_link_btn)
+        streaming_layout.addLayout(nav_row)
+
+        # Embedded QWebEngineView with persistent login cookies
+        self.web_profile: Any = None
+        self.web_view: Any = None
+        if HAS_WEB_ENGINE and QWebEngineView is not None and QWebEngineProfile is not None:
+            profile_dir = (
+                Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
+                / "MusicWebProfile"
+            )
+            profile_dir.mkdir(parents=True, exist_ok=True)
+            self.web_profile = QWebEngineProfile("RobustNotesMusic", self)
+            self.web_profile.setPersistentStoragePath(str(profile_dir))
+            self.web_profile.setCachePath(str(profile_dir / "cache"))
+            self.web_profile.setPersistentCookiesPolicy(
+                QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies
+            )
+            self.web_view = QWebEngineView(streaming_card)
+            page = QWebEnginePage(self.web_profile, self.web_view)
+            self.web_view.setPage(page)
+            self.web_view.setMinimumHeight(250)
+            self.web_view.setStyleSheet("background: #0A0D12; border-radius: 10px;")
+            back_wbtn.clicked.connect(self.web_view.back)
+            reload_wbtn.clicked.connect(self.web_view.reload)
+            last_url = str(settings.value("customMusicPlaylistUrl", "https://open.spotify.com/")) or "https://open.spotify.com/"
+            self.web_view.setUrl(QUrl(last_url))
+            self.service_buttons["spotify"].setChecked(True)
+            streaming_layout.addWidget(self.web_view, 1)
+        else:
+            back_wbtn.setEnabled(False)
+            reload_wbtn.setEnabled(False)
+            fallback = QLabel("Embedded web player unavailable in this Qt build — tap any service above to open in your browser.")
+            fallback.setObjectName("Muted")
+            fallback.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            fallback.setMinimumHeight(80)
+            streaming_layout.addWidget(fallback)
 
         # Offline procedural focus soundscapes (zero internet, zero login)
         ambient_row = QHBoxLayout()
+        ambient_icon = QLabel()
+        ambient_icon.setPixmap(make_service_logo_icon("focus", 20).pixmap(20, 20))
+        ambient_row.addWidget(ambient_icon)
         ambient_lbl = QLabel("OFFLINE FOCUS:")
         ambient_lbl.setObjectName("Muted")
         ambient_row.addWidget(ambient_lbl)
@@ -1373,7 +1508,7 @@ class FunkwhaleMusicPlayerDialog(QDialog):
             ambient_row.addWidget(abtn)
         ambient_row.addStretch(1)
         streaming_layout.addLayout(ambient_row)
-        root.addWidget(streaming_card)
+        root.addWidget(streaming_card, 1)
 
         self.server_label = QLabel(self.server_url)
         self.server_label.setObjectName("Muted")
@@ -1572,9 +1707,17 @@ class FunkwhaleMusicPlayerDialog(QDialog):
         self.setStyleSheet(WORKSPACE_STYLE)
         self.change_source()
 
-    def _open_streaming_service(self, name: str, url: str) -> None:
-        QDesktopServices.openUrl(QUrl(url))
-        self.connection_status.setText(f"Opened {name} in your default browser — sign in there to play music.")
+    def _open_streaming_service(self, name: str, url: str, key: str = "") -> None:
+        if hasattr(self, "service_buttons"):
+            for k, btn in self.service_buttons.items():
+                btn.setChecked(k == key)
+        if self.web_view is not None:
+            self.web_view.setUrl(QUrl(url))
+            self.settings.setValue("customMusicPlaylistUrl", url)
+            self.connection_status.setText(f"{name} loaded inside RobustNotes — sign in once to stay connected.")
+        else:
+            QDesktopServices.openUrl(QUrl(url))
+            self.connection_status.setText(f"Opened {name} in your browser.")
 
     def _open_custom_playlist_url(self) -> None:
         raw = self.custom_playlist_url.text().strip()
@@ -1583,8 +1726,12 @@ class FunkwhaleMusicPlayerDialog(QDialog):
             self.connection_status.setText("Enter a valid https:// Spotify, Apple Music, Deezer, or YouTube Music link.")
             return
         self.settings.setValue("customMusicPlaylistUrl", raw)
-        QDesktopServices.openUrl(QUrl(raw))
-        self.connection_status.setText(f"Opened playlist in browser ({parsed.hostname}).")
+        if self.web_view is not None:
+            self.web_view.setUrl(QUrl(raw))
+            self.connection_status.setText(f"Loaded playlist inside RobustNotes ({parsed.hostname}).")
+        else:
+            QDesktopServices.openUrl(QUrl(raw))
+            self.connection_status.setText(f"Opened playlist in browser ({parsed.hostname}).")
 
     def _play_offline_soundscape(self, kind: str, label: str) -> None:
         if self.player is None:
@@ -3210,6 +3357,267 @@ class FunctionPlotterDialog(QDialog):
 
 
 
+class DesmosGraphDialog(QDialog):
+    """Embedded Desmos Graphing Calculator with 1-click snapshot onto the slide."""
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setWindowTitle("Desmos Graphing Calculator")
+        self.resize(980, 660)
+        self.setStyleSheet(WORKSPACE_STYLE)
+        self.rendered_pixmap = QPixmap()
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(14, 12, 14, 12)
+        root.setSpacing(8)
+
+        top = QHBoxLayout()
+        title = QLabel("Desmos Graphing Calculator")
+        title.setObjectName("Brand")
+        top.addWidget(title)
+        top.addStretch(1)
+        offline_btn = QPushButton("Offline Plotter…")
+        offline_btn.setToolTip("Switch to the offline matplotlib plotter")
+        offline_btn.clicked.connect(self._open_offline_plotter)
+        top.addWidget(offline_btn)
+        self.web_view: Any = None
+        if HAS_WEB_ENGINE and QWebEngineView is not None:
+            reload_btn = QPushButton("↻")
+            reload_btn.setFixedWidth(34)
+            top.addWidget(reload_btn)
+            root.addLayout(top)
+            self.web_view = QWebEngineView(self)
+            reload_btn.clicked.connect(self.web_view.reload)
+            self.web_view.setUrl(QUrl("https://www.desmos.com/calculator"))
+            self.web_view.setStyleSheet("background: #FFFFFF; border-radius: 10px;")
+            root.addWidget(self.web_view, 1)
+        else:
+            root.addLayout(top)
+            msg = QLabel("QtWebEngine is unavailable — click 'Offline Plotter…' above to graph offline.")
+            msg.setObjectName("Muted")
+            msg.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            root.addWidget(msg, 1)
+
+        bottom = QHBoxLayout()
+        hint = QLabel("Graph equations, sliders, derivatives & integrals in Desmos, then snapshot onto your slide.")
+        hint.setObjectName("Muted")
+        bottom.addWidget(hint, 1)
+        cancel_btn = QPushButton("Close")
+        cancel_btn.clicked.connect(self.reject)
+        bottom.addWidget(cancel_btn)
+        snap_btn = QPushButton("Snapshot → Insert on Slide")
+        snap_btn.setObjectName("PrimaryButton")
+        snap_btn.clicked.connect(self._snapshot_and_insert)
+        bottom.addWidget(snap_btn)
+        root.addLayout(bottom)
+
+    def _snapshot_and_insert(self) -> None:
+        if self.web_view is not None:
+            self.rendered_pixmap = self.web_view.grab()
+            if not self.rendered_pixmap.isNull():
+                self.accept()
+                return
+        self.reject()
+
+    def _open_offline_plotter(self) -> None:
+        dlg = FunctionPlotterDialog(self)
+        if dlg.exec() == QDialog.DialogCode.Accepted and not dlg.rendered_pixmap.isNull():
+            self.rendered_pixmap = dlg.rendered_pixmap
+            self.accept()
+
+
+class RulerInstrumentItem(QGraphicsItem):
+    """Sleek translucent on-canvas physical ruler/scale (movable, rotatable, removable)."""
+
+    def __init__(self, length: float = 640.0, height: float = 84.0):
+        super().__init__()
+        self.ruler_length = max(240.0, min(1400.0, length))
+        self.ruler_height = height
+        self._rotating = False
+        self._rot_start_angle = 0.0
+        self._item_start_rot = 0.0
+        self.setZValue(40)
+        self.setTransformOriginPoint(0, 0)
+        self.setAcceptHoverEvents(True)
+        self.setFlags(
+            QGraphicsItem.GraphicsItemFlag.ItemIsMovable
+            | QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
+        )
+        self.setToolTip("Drag body to move · Drag cyan end handle to rotate · Press Del to remove")
+
+    def _handle_rect(self) -> QRectF:
+        return QRectF(self.ruler_length - 26, self.ruler_height / 2 - 14, 24, 28)
+
+    def boundingRect(self) -> QRectF:
+        return QRectF(-6, -6, self.ruler_length + 12, self.ruler_height + 12)
+
+    def paint(self, painter: QPainter, option, widget: Optional[QWidget] = None) -> None:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        body = QRectF(0, 0, self.ruler_length, self.ruler_height)
+        painter.setBrush(QColor(18, 25, 38, 210))
+        painter.setPen(QPen(QColor(72, 221, 240, 200 if self.isSelected() else 120), 1.8))
+        painter.drawRoundedRect(body, 10, 10)
+        # Subtle top glass edge line
+        painter.setPen(QPen(QColor(255, 255, 255, 45), 1.0))
+        painter.drawLine(QPointF(10, 2), QPointF(self.ruler_length - 10, 2))
+        # Crisp cm / mm scale ticks along top edge
+        painter.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))
+        cm = 0
+        x = 24.0
+        while x <= self.ruler_length - 36:
+            painter.setPen(QPen(QColor("#E2E8F0"), 1.5))
+            painter.drawLine(QPointF(x, 0), QPointF(x, 22))
+            painter.drawText(QRectF(x - 10, 24, 24, 16), Qt.AlignmentFlag.AlignCenter, str(cm))
+            for mm in range(1, 5):
+                mx = x + mm * 10.0
+                if mx <= self.ruler_length - 36:
+                    tick_h = 13 if mm == 2 else 8
+                    painter.setPen(QPen(QColor(148, 163, 184, 190), 1.0))
+                    painter.drawLine(QPointF(mx, 0), QPointF(mx, tick_h))
+            cm += 1
+            x += 50.0
+        # Rotation handle on right end
+        hr = self._handle_rect()
+        painter.setBrush(QColor(72, 221, 240, 220))
+        painter.setPen(QPen(QColor("#09141A"), 1.2))
+        painter.drawEllipse(hr.center(), 9, 9)
+        painter.setPen(QPen(QColor("#09141A"), 1.6))
+        painter.drawArc(hr.adjusted(5, 7, -5, -7), 30 * 16, 280 * 16)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and self._handle_rect().contains(event.pos()):
+            self._rotating = True
+            origin = self.mapToScene(QPointF(0, 0))
+            sp = event.scenePos()
+            self._rot_start_angle = math.degrees(math.atan2(sp.y() - origin.y(), sp.x() - origin.x()))
+            self._item_start_rot = self.rotation()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._rotating:
+            origin = self.mapToScene(QPointF(0, 0))
+            sp = event.scenePos()
+            cur_angle = math.degrees(math.atan2(sp.y() - origin.y(), sp.x() - origin.x()))
+            self.setRotation(self._item_start_rot + (cur_angle - self._rot_start_angle))
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if self._rotating:
+            self._rotating = False
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
+class CompassInstrumentItem(QGraphicsItem):
+    """Realistic resizable drafting compass — drag handle to resize, double-click to draw circle."""
+
+    def __init__(self, radius: float = 150.0, on_stamp_circle=None):
+        super().__init__()
+        self.radius = max(40.0, min(460.0, radius))
+        self.on_stamp_circle = on_stamp_circle
+        self._resizing = False
+        self.setZValue(41)
+        self.setAcceptHoverEvents(True)
+        self.setFlags(
+            QGraphicsItem.GraphicsItemFlag.ItemIsMovable
+            | QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
+        )
+        self.setToolTip("Drag compass to move · Drag cyan dot to resize radius · Double-click to draw circle · Del to remove")
+
+    def _handle_center(self) -> QPointF:
+        return QPointF(self.radius, 0.0)
+
+    def boundingRect(self) -> QRectF:
+        r = self.radius
+        apex_y = -max(120.0, r * 0.95) - 24
+        return QRectF(-r - 22, apex_y, r * 2 + 44, -apex_y + r + 22)
+
+    def paint(self, painter: QPainter, option, widget: Optional[QWidget] = None) -> None:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = self.radius
+        apex = QPointF(0, -max(115.0, r * 0.92))
+        needle_tip = QPointF(0, 0)
+        pencil_tip = QPointF(r, 0)
+
+        # Preview dashed circle
+        painter.setPen(QPen(QColor(72, 221, 240, 145), 1.6, Qt.PenStyle.DashLine))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(needle_tip, r, r)
+
+        # Radius baseline
+        painter.setPen(QPen(QColor(255, 255, 255, 90), 1.2, Qt.PenStyle.DotLine))
+        painter.drawLine(needle_tip, pencil_tip)
+
+        # Metallic needle leg
+        painter.setPen(QPen(QColor("#CBD5E1"), 5.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(apex, needle_tip)
+        # Chalk pencil leg
+        painter.setPen(QPen(QColor("#48DDF0"), 5.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(apex, pencil_tip)
+        # Hinge pivot circle
+        painter.setBrush(QColor("#1E293B"))
+        painter.setPen(QPen(QColor("#E2E8F0"), 2.4))
+        painter.drawEllipse(apex, 11, 11)
+        painter.setBrush(QColor("#48DDF0"))
+        painter.drawEllipse(apex, 4, 4)
+
+        # Center needle pin
+        painter.setBrush(QColor("#FFFFFF"))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawEllipse(needle_tip, 4.5, 4.5)
+
+        # Resizable cyan tip handle
+        painter.setBrush(QColor("#48DDF0"))
+        painter.setPen(QPen(QColor("#09141A"), 1.6))
+        painter.drawEllipse(pencil_tip, 10, 10)
+
+        # Live radius badge
+        painter.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+        badge_rect = QRectF(r * 0.25, -24, 92, 20)
+        painter.setBrush(QColor(15, 23, 42, 220))
+        painter.setPen(QPen(QColor(72, 221, 240, 150), 1.0))
+        painter.drawRoundedRect(badge_rect, 6, 6)
+        painter.setPen(QColor("#F8FAFC"))
+        painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, f"r = {round(r)} px")
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            delta = event.pos() - self._handle_center()
+            if math.hypot(delta.x(), delta.y()) <= 18.0:
+                self._resizing = True
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._resizing:
+            self.prepareGeometryChange()
+            self.radius = max(40.0, min(460.0, math.hypot(event.pos().x(), event.pos().y())))
+            self.update()
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if self._resizing:
+            self._resizing = False
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        if callable(self.on_stamp_circle):
+            self.on_stamp_circle(self.mapToScene(QPointF(0, 0)), self.radius)
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+
 class PageScene(QGraphicsScene):
     """A page-sized scene with a locked background and local history."""
 
@@ -4563,6 +4971,16 @@ class NotebookWindow(QMainWindow):
         self.canvas.zoom_changed.connect(self.update_zoom_hud)
         self.canvas.resized.connect(self._reposition_zoom_hud)
         body_layout.addWidget(self.canvas, 1)
+        self.zoom_autohide_timer = QTimer(self)
+        self.zoom_autohide_timer.setSingleShot(True)
+        self.zoom_autohide_timer.setInterval(5000)
+        self.zoom_autohide_timer.timeout.connect(self._hide_zoom_hud)
+        self.sub_options_autohide_timer = QTimer(self)
+        self.sub_options_autohide_timer.setSingleShot(True)
+        self.sub_options_autohide_timer.setInterval(5000)
+        self.sub_options_autohide_timer.timeout.connect(self._hide_sub_options)
+        self._last_tool_tap_time = 0.0
+        self._last_tool_tap_mode = ""
         self.zoom_hud = self.build_zoom_hud()
         self.floating_dock = self.build_floating_dock()
         self.ai_sidebar = self.build_ai_sidebar()
@@ -4587,7 +5005,11 @@ class NotebookWindow(QMainWindow):
         QTimer.singleShot(0, self.canvas.fit_page_width)
         QTimer.singleShot(0, self._reposition_zoom_hud)
         QTimer.singleShot(120, self._reposition_zoom_hud)
-        self.statusBar().showMessage("Ready  ·  P pen  ·  M / Ctrl+L LaTeX  ·  Space + drag pan  ·  Ctrl+Z undo")
+        # Hide the bottom status bar so the floating dock sits completely flush
+        # against the bottom window edge with zero gap underneath.
+        self.statusBar().hide()
+        self.zoom_autohide_timer.start()
+        self.sub_options_autohide_timer.start()
 
     # ----- Layout construction ------------------------------------------------
 
@@ -4740,11 +5162,9 @@ class NotebookWindow(QMainWindow):
             tip = f"{label}  ·  {shortcut}" if shortcut else label
             button.setToolTip(tip)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents, True)
             button.clicked.connect(
-                lambda checked=False, selected=mode: (
-                    self.import_canvas_image() if selected == "IMAGE"
-                    else self.select_tool(selected)
-                )
+                lambda checked=False, selected=mode: self._handle_dock_tool_tap(selected)
             )
             dock_layout.addWidget(button)
             self.tool_buttons[mode] = button
@@ -5238,12 +5658,55 @@ class NotebookWindow(QMainWindow):
     def set_scale_from_hud(self, percentage: int) -> None:
         self.canvas.set_zoom(percentage / 100.0)
 
+    def _hide_zoom_hud(self) -> None:
+        if hasattr(self, "zoom_hud"):
+            self.zoom_hud.hide()
+
+    def _hide_sub_options(self) -> None:
+        if hasattr(self, "sub_options_widget"):
+            self.sub_options_widget.hide()
+        if hasattr(self, "shape_inspector"):
+            self.shape_inspector.hide()
+
+    def _show_zoom_hud_temporarily(self) -> None:
+        if hasattr(self, "zoom_hud"):
+            self.zoom_hud.show()
+            self.zoom_hud.raise_()
+        if hasattr(self, "zoom_autohide_timer"):
+            self.zoom_autohide_timer.start()
+
+    def _show_sub_options_temporarily(self) -> None:
+        if hasattr(self, "sub_options_autohide_timer"):
+            self.sub_options_autohide_timer.start()
+
+    def _handle_dock_tool_tap(self, mode: str) -> None:
+        """Single tap selects the tool; double-tapping a pen toggles the color palette."""
+        if mode == "IMAGE":
+            self.import_canvas_image()
+            return
+        now = time.monotonic()
+        is_pen_family = mode in ("PEN", "PENCIL", "HIGHLIGHTER", "LASER")
+        is_double_tap = (
+            is_pen_family
+            and self._last_tool_tap_mode == mode
+            and (now - self._last_tool_tap_time) < 0.45
+        )
+        self._last_tool_tap_mode = mode
+        self._last_tool_tap_time = now
+        self.select_tool(mode)
+        if is_double_tap and hasattr(self, "swatch_container"):
+            self.swatch_container.setVisible(not self.swatch_container.isVisible())
+            if hasattr(self, "floating_dock"):
+                self.floating_dock.adjustSize()
+                self._reposition_zoom_hud()
+
     def update_zoom_hud(self, scale: float) -> None:
         percentage = round(scale * 100)
         self.zoom_percent_input.setText(str(percentage))
         self.zoom_hud_slider.blockSignals(True)
         self.zoom_hud_slider.setValue(percentage)
         self.zoom_hud_slider.blockSignals(False)
+        self._show_zoom_hud_temporarily()
 
     def toggle_ai_sidebar(self, visible: bool) -> None:
         if hasattr(self, "ai_sidebar"):
@@ -5266,7 +5729,7 @@ class NotebookWindow(QMainWindow):
         if not hasattr(self, "canvas"):
             return
         cw, ch = self.canvas.width(), self.canvas.height()
-        dock_bottom_margin = 10
+        dock_bottom_margin = 0
         dock_y = ch - dock_bottom_margin
         if hasattr(self, "floating_dock"):
             self.floating_dock.adjustSize()
@@ -5287,14 +5750,15 @@ class NotebookWindow(QMainWindow):
 
         if hasattr(self, "zoom_hud"):
             self.zoom_hud.adjustSize()
-            margin = 16
-            x = cw - self.zoom_hud.width() - margin
+            margin = 0
+            x = cw - self.zoom_hud.width() - 12
             y = ch - self.zoom_hud.height() - margin
             # If the window is narrow, lift the zoom pill above the dock so they never collide.
             if hasattr(self, "floating_dock") and x < self.floating_dock.x() + self.floating_dock.width() + 12:
-                y = max(10, dock_y - self.zoom_hud.height() - 10)
+                y = max(10, dock_y - self.zoom_hud.height() - 8)
             self.zoom_hud.move(max(10, x), max(10, y))
-            self.zoom_hud.raise_()
+            if self.zoom_hud.isVisible():
+                self.zoom_hud.raise_()
 
     def open_periodic_table(self) -> None:
         dialog = PeriodicTableDialog(self, on_insert=self._insert_stem_text_card)
@@ -5305,7 +5769,7 @@ class NotebookWindow(QMainWindow):
         dialog.exec()
 
     def open_function_plotter(self) -> None:
-        dialog = FunctionPlotterDialog(self)
+        dialog = DesmosGraphDialog(self)
         if dialog.exec() == QDialog.DialogCode.Accepted and not dialog.rendered_pixmap.isNull():
             self.add_image_to_page(dialog.rendered_pixmap)
 
@@ -6032,9 +6496,13 @@ class NotebookWindow(QMainWindow):
             self.floating_dock.setStyleSheet(
                 f"""
                 QWidget#SequoiaDock {{
-                    background: rgba(20, 26, 36, 228);
-                    border: 1px solid rgba(255, 255, 255, 36);
-                    border-radius: 18px;
+                    background: rgba(20, 26, 36, 238);
+                    border: 1px solid rgba(255, 255, 255, 38);
+                    border-bottom: none;
+                    border-top-left-radius: 18px;
+                    border-top-right-radius: 18px;
+                    border-bottom-left-radius: 0px;
+                    border-bottom-right-radius: 0px;
                 }}
                 QWidget#DockSeparator {{ background: rgba(255, 255, 255, 42); }}
                 QPushButton#DockToolButton {{
@@ -6159,15 +6627,15 @@ class NotebookWindow(QMainWindow):
             f"div.user {{ background: {accent}; color: #101318; padding: 8px; }}"
         )
         panel_style = (
-            f"QWidget#FloatingPanel {{ background: {theme['surface']}; border: 1px solid {theme['border']}; "
-            f"border-radius: 13px; color: {theme['text']}; }} "
-            f"QWidget#FloatingPanel QLabel {{ color: {theme['text']}; }} "
-            f"QWidget#FloatingPanel QLabel#PanelHeading {{ color: {theme['muted']}; font-size: 9px; font-weight: 900; letter-spacing: 1.2px; }} "
-            f"QWidget#FloatingPanel QPushButton {{ background: {theme['surface_alt']}; color: {theme['text']}; border: 1px solid {theme['border']}; border-radius: 7px; padding: 7px 9px; font-size: 11px; font-weight: 700; }} "
-            f"QWidget#FloatingPanel QPushButton:hover {{ border-color: {accent}; }} "
-            f"QWidget#FloatingPanel QPushButton:checked {{ background: {accent}; color: #101318; border-color: {accent}; }} "
-            f"QWidget#FloatingPanel QSlider::groove:horizontal {{ height: 4px; background: {theme['border']}; border-radius: 2px; }} "
-            f"QWidget#FloatingPanel QSlider::handle:horizontal {{ width: 12px; margin: -5px 0; background: {accent}; border-radius: 6px; }}"
+            f"QWidget#FloatingPanel {{ background: rgba(17, 22, 31, 232); border: 1px solid rgba(255, 255, 255, 34); "
+            f"border-radius: 14px; color: {theme['text']}; }} "
+            f"QWidget#FloatingPanel QLabel {{ color: {theme['text']}; background: transparent; }} "
+            f"QWidget#FloatingPanel QLabel#PanelHeading {{ color: {theme['muted']}; font-size: 9px; font-weight: 800; letter-spacing: 1.1px; }} "
+            f"QWidget#FloatingPanel QPushButton {{ background: rgba(255, 255, 255, 16); color: {theme['text']}; border: 1px solid rgba(255, 255, 255, 24); border-radius: 8px; padding: 4px 10px; font-size: 11px; font-weight: 600; }} "
+            f"QWidget#FloatingPanel QPushButton:hover {{ border-color: {accent}; background: rgba(72, 221, 240, 26); }} "
+            f"QWidget#FloatingPanel QPushButton:checked {{ background: {accent}; color: #081A20; border-color: {accent}; font-weight: 800; }} "
+            f"QWidget#FloatingPanel QSlider::groove:horizontal {{ height: 4px; background: rgba(255, 255, 255, 38); border-radius: 2px; }} "
+            f"QWidget#FloatingPanel QSlider::handle:horizontal {{ width: 12px; margin: -4px 0; background: {accent}; border-radius: 6px; }}"
         )
         self.sub_options_widget.setStyleSheet(panel_style)
         self.shape_inspector.setStyleSheet(panel_style)
@@ -6245,13 +6713,37 @@ class NotebookWindow(QMainWindow):
     def select_auxiliary_tool(self, mode_id: str) -> None:
         if mode_id not in ("RULER", "COMPASS"):
             return
+        scene = self.canvas.current_page_scene()
+        if scene is not None:
+            center = self.canvas.mapToScene(self.canvas.viewport().rect().center())
+            if mode_id == "RULER":
+                inst: QGraphicsItem = RulerInstrumentItem()
+                inst.setPos(center.x() - 320, center.y() - 42)
+                scene.addItem(inst)
+                scene.clearSelection()
+                inst.setSelected(True)
+            else:
+                def _stamp_circle(c: QPointF, r: float, sc=scene) -> None:
+                    p = QPainterPath()
+                    p.addEllipse(c, r, r)
+                    circ = QGraphicsPathItem(p)
+                    circ.setPen(self.canvas.make_pen())
+                    circ.setData(0, "SHAPE")
+                    circ.setFlags(
+                        QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
+                        | QGraphicsItem.GraphicsItemFlag.ItemIsMovable
+                    )
+                    sc.addItem(circ)
+                    sc.push_action("ADD", [circ])
+                    self.canvas.stroke_completed.emit()
+                inst = CompassInstrumentItem(radius=150.0, on_stamp_circle=_stamp_circle)
+                inst.setPos(center)
+                scene.addItem(inst)
+                scene.clearSelection()
+                inst.setSelected(True)
+            self.canvas.setFocus()
+            return
         self.canvas.current_mode = mode_id
-        for mode, button in self.tool_buttons.items():
-            button.setChecked(False)
-            button.setIcon(self.make_tool_icon(mode, "#D7DEE8"))
-        self.update_sub_options(mode_id)
-        self.canvas.setFocus()
-        self.update_status()
 
     def _clear_layout(self, layout: QLayout) -> None:
         while layout.count():
@@ -6406,6 +6898,8 @@ class NotebookWindow(QMainWindow):
             self.shape_inspector.show()
         self.canvas.update_tool_cursor()
         self._reposition_zoom_hud()
+        if mode_id in ("PEN", "PENCIL", "HIGHLIGHTER", "LASER", "ERASER", "LASSO", "SHAPE"):
+            self._show_sub_options_temporarily()
 
     def set_pen_style(self, style: str) -> None:
         self.canvas.pen_style = style
@@ -6427,6 +6921,7 @@ class NotebookWindow(QMainWindow):
         if hasattr(self, "eraser_value_label") and self.eraser_value_label is not None:
             self.eraser_value_label.setText(f"{value} px")
         self.canvas.update_tool_cursor()
+        self._show_sub_options_temporarily()
 
     def set_pen_width(self, width: float) -> None:
         if self.canvas.current_mode == "HIGHLIGHTER":
@@ -6443,6 +6938,7 @@ class NotebookWindow(QMainWindow):
     def on_size_changed(self, value: int) -> None:
         self.set_pen_width(float(value))
         self.canvas.update_tool_cursor()
+        self._show_sub_options_temporarily()
 
     def set_lasso_submode(self, submode: str) -> None:
         self.canvas.lasso_submode = submode
