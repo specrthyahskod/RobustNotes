@@ -33,7 +33,7 @@ from typing import Any, Optional, Sequence, TypedDict, cast
 from urllib.parse import urlencode, urlparse
 
 
-APP_VERSION = "0.6.0"
+APP_VERSION = "0.7.0"
 UPDATE_REPOSITORY = "specrthyahskod/RobustNotes"
 
 
@@ -4314,15 +4314,16 @@ class NotebookWindow(QMainWindow):
         self.canvas.resized.connect(self._reposition_zoom_hud)
         body_layout.addWidget(self.canvas, 1)
         self.zoom_hud = self.build_zoom_hud()
+        self.floating_dock = self.build_floating_dock()
         self.ai_sidebar = self.build_ai_sidebar()
         self.ai_sidebar.setVisible(False)
         body_layout.addWidget(self.ai_sidebar)
         root_layout.addWidget(body, 1)
 
+        # Parent contextual pills directly to the canvas so they float right
+        # above the macOS Sequoia bottom dock bar.
+        self.sub_options_widget.setParent(self.canvas)
         self.shape_inspector = ShapeInspectorPopup(self.canvas, self.canvas)
-        self.shape_inspector.setParent(self.toolbar_widget)
-        self.toolbar_layout.insertWidget(self.toolbar_context_index, self.shape_inspector)
-        self.toolbar_context_index += 1
 
         self.bind_shortcuts()
         if self.document_path and self.document_path.exists():
@@ -4343,18 +4344,11 @@ class NotebookWindow(QMainWindow):
     def build_top_toolbar(self) -> QWidget:
         bar = QWidget()
         bar.setObjectName("TopToolbar")
-        bar.setFixedHeight(96)
-        outer = QVBoxLayout(bar)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-
-        # Row 1: Sleek Goodnotes/Freenotes Title & Navigation Header
-        title_row = QWidget()
-        title_row.setObjectName("HeaderTitleRow")
-        title_row.setFixedHeight(44)
-        top = QHBoxLayout(title_row)
-        top.setContentsMargins(14, 4, 14, 4)
+        bar.setFixedHeight(44)
+        top = QHBoxLayout(bar)
+        top.setContentsMargins(14, 5, 14, 5)
         top.setSpacing(8)
+        self.toolbar_layout = top
 
         if self.on_back_to_workspace is not None:
             back_btn = QPushButton("←  Library")
@@ -4416,22 +4410,6 @@ class NotebookWindow(QMainWindow):
 
         top.addSpacing(4)
 
-        self.latex_top_btn = QPushButton("∑  LaTeX")
-        self.latex_top_btn.setObjectName("LatexButton")
-        self.latex_top_btn.setFixedHeight(30)
-        self.latex_top_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.latex_top_btn.setToolTip("Insert Physics / Chemistry / Math LaTeX formula  ·  M or Ctrl+L")
-        self.latex_top_btn.clicked.connect(self.open_latex_editor)
-        top.addWidget(self.latex_top_btn)
-
-        self.stem_tools_btn = QPushButton("⚗  STEM")
-        self.stem_tools_btn.setObjectName("HeaderTogglePill")
-        self.stem_tools_btn.setFixedHeight(30)
-        self.stem_tools_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.stem_tools_btn.setToolTip("Periodic Table, Graph Plotter, Constants, Calculator, Ruler, Compass")
-        self.stem_tools_btn.clicked.connect(self.show_stem_tools_menu)
-        top.addWidget(self.stem_tools_btn)
-
         self.music_toggle_btn = QPushButton("♪")
         self.music_toggle_btn.setObjectName("HeaderIconBtn")
         self.music_toggle_btn.setFixedSize(30, 30)
@@ -4447,13 +4425,13 @@ class NotebookWindow(QMainWindow):
         self.ai_toggle_btn.setFixedHeight(30)
         self.ai_toggle_btn.setMinimumWidth(40)
         self.ai_toggle_btn.setAccessibleName("RobustNotes AI")
-        self.ai_toggle_btn.setToolTip("Show or hide RobustNotes AI chat")
+        self.ai_toggle_btn.setToolTip("Show or hide AI Study Helper")
         self.ai_toggle_btn.toggled.connect(self.toggle_ai_sidebar)
         top.addWidget(self.ai_toggle_btn)
 
         self.theme_combo = QComboBox()
         self.theme_combo.addItems(list(THEMES.keys()))
-        self.theme_combo.setFixedWidth(122)
+        self.theme_combo.setFixedWidth(118)
         self.theme_combo.setFixedHeight(30)
         self.theme_combo.currentTextChanged.connect(self.apply_theme)
         top.addWidget(self.theme_combo)
@@ -4467,18 +4445,19 @@ class NotebookWindow(QMainWindow):
         more_btn.setToolTip("More notebook actions")
         more_btn.clicked.connect(self.show_more_menu)
         top.addWidget(more_btn)
-        outer.addWidget(title_row)
 
-        # Row 2: Centered sleek tool dock & ink palette
-        dock_row = QWidget()
-        dock_row.setObjectName("ToolDockRow")
-        dock_row.setFixedHeight(52)
-        layout = QHBoxLayout(dock_row)
-        layout.setContentsMargins(14, 5, 14, 5)
-        layout.setSpacing(8)
-        self.toolbar_layout = layout
+        # Created here; re-parented onto self.canvas to float above the bottom dock.
+        self.sub_options_widget = ToolSubOptionsWidget(bar)
+        self.toolbar_context_index = 0
+        return bar
 
-        layout.addStretch(1)
+    def build_floating_dock(self) -> QWidget:
+        """macOS Sequoia-inspired floating frosted glass dock centered at bottom."""
+        dock = QWidget(self.canvas)
+        dock.setObjectName("SequoiaDock")
+        dock_layout = QHBoxLayout(dock)
+        dock_layout.setContentsMargins(10, 7, 10, 7)
+        dock_layout.setSpacing(4)
 
         tools = [
             ("PEN", "Pen", "P"),
@@ -4490,19 +4469,13 @@ class NotebookWindow(QMainWindow):
             ("SHAPE", "Shapes", "S"),
             ("LASSO", "Lasso select", "L"),
             ("TEXT", "Text box", "T"),
-            ("LATEX", "LaTeX formula", "M"),
             ("IMAGE", "Insert image", ""),
         ]
-        tool_deck = QWidget()
-        tool_deck.setObjectName("ToolDeck")
-        tool_layout = QHBoxLayout(tool_deck)
-        tool_layout.setContentsMargins(5, 3, 5, 3)
-        tool_layout.setSpacing(3)
         for mode, label, shortcut in tools:
             button = QPushButton()
-            button.setObjectName("ToolButton")
-            button.setCheckable(mode not in ("IMAGE", "LATEX"))
-            button.setFixedSize(36, 36)
+            button.setObjectName("DockToolButton")
+            button.setCheckable(mode != "IMAGE")
+            button.setFixedSize(38, 38)
             button.setIcon(self.make_tool_icon(mode))
             button.setIconSize(QSize(21, 21))
             button.setAccessibleName(label)
@@ -4512,48 +4485,69 @@ class NotebookWindow(QMainWindow):
             button.clicked.connect(
                 lambda checked=False, selected=mode: (
                     self.import_canvas_image() if selected == "IMAGE"
-                    else self.open_latex_editor() if selected == "LATEX"
                     else self.select_tool(selected)
                 )
             )
-            tool_layout.addWidget(button)
+            dock_layout.addWidget(button)
             self.tool_buttons[mode] = button
-        layout.addWidget(tool_deck)
 
-        separator2 = QWidget()
-        separator2.setObjectName("ToolbarSeparator")
-        separator2.setFixedSize(1, 26)
-        layout.addWidget(separator2)
+        sep1 = QWidget()
+        sep1.setObjectName("DockSeparator")
+        sep1.setFixedSize(1, 26)
+        dock_layout.addSpacing(4)
+        dock_layout.addWidget(sep1)
+        dock_layout.addSpacing(4)
 
-        colors_panel = QWidget()
-        colors_panel.setObjectName("InkDeck")
-        colors_layout = QHBoxLayout(colors_panel)
-        colors_layout.setContentsMargins(8, 4, 6, 4)
-        colors_layout.setSpacing(5)
+        # Scientific / STEM tools right in the Sequoia dock
+        self.latex_top_btn = QPushButton()
+        self.latex_top_btn.setObjectName("DockStemButton")
+        self.latex_top_btn.setFixedSize(38, 38)
+        self.latex_top_btn.setIcon(self.make_tool_icon("LATEX", "#48DDF0"))
+        self.latex_top_btn.setIconSize(QSize(21, 21))
+        self.latex_top_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.latex_top_btn.setToolTip("LaTeX Formula Studio  ·  M or Ctrl+L")
+        self.latex_top_btn.clicked.connect(self.open_latex_editor)
+        dock_layout.addWidget(self.latex_top_btn)
+        self.tool_buttons["LATEX"] = self.latex_top_btn
+
+        self.stem_tools_btn = QPushButton("⚗")
+        self.stem_tools_btn.setObjectName("DockStemButton")
+        self.stem_tools_btn.setFixedSize(38, 38)
+        self.stem_tools_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.stem_tools_btn.setToolTip("STEM Tools: Periodic Table, Graph Plotter, Constants, Calculator, Ruler, Compass")
+        self.stem_tools_btn.clicked.connect(self.show_stem_tools_menu)
+        dock_layout.addWidget(self.stem_tools_btn)
+
+        sep2 = QWidget()
+        sep2.setObjectName("DockSeparator")
+        sep2.setFixedSize(1, 26)
+        dock_layout.addSpacing(4)
+        dock_layout.addWidget(sep2)
+        dock_layout.addSpacing(4)
+
         self.swatch_container = QWidget()
+        self.swatch_container.setStyleSheet("background: transparent;")
         self.swatch_layout = QHBoxLayout(self.swatch_container)
         self.swatch_layout.setContentsMargins(0, 0, 0, 0)
         self.swatch_layout.setSpacing(5)
-        colors_layout.addWidget(self.swatch_container)
+        dock_layout.addWidget(self.swatch_container)
 
         self.custom_color_btn = QPushButton()
         self.custom_color_btn.setObjectName("HeaderIconBtn")
         self.custom_color_btn.setFixedSize(26, 26)
         self.custom_color_btn.setIcon(self.make_action_icon("PLUS"))
-        self.custom_color_btn.setIconSize(QSize(14, 14))
+        self.custom_color_btn.setIconSize(QSize(13, 13))
         self.custom_color_btn.setAccessibleName("Custom ink colour")
         self.custom_color_btn.setToolTip("Choose a custom ink colour")
         self.custom_color_btn.clicked.connect(self.open_color_dialog)
-        colors_layout.addWidget(self.custom_color_btn)
-        layout.addWidget(colors_panel)
+        dock_layout.addWidget(self.custom_color_btn)
 
-        self.sub_options_widget = ToolSubOptionsWidget(dock_row)
-        layout.addWidget(self.sub_options_widget)
-        self.toolbar_context_index = layout.count()
-
-        layout.addStretch(1)
-        outer.addWidget(dock_row)
-        return bar
+        shadow = QGraphicsDropShadowEffect(dock)
+        shadow.setBlurRadius(28)
+        shadow.setOffset(0, 6)
+        shadow.setColor(QColor(0, 0, 0, 165))
+        dock.setGraphicsEffect(shadow)
+        return dock
 
     @staticmethod
     def make_tool_icon(mode: str, color: str = "#D7DEE8") -> QIcon:
@@ -4957,14 +4951,38 @@ class NotebookWindow(QMainWindow):
         QTimer.singleShot(10, self._reposition_zoom_hud)
 
     def _reposition_zoom_hud(self) -> None:
-        if not hasattr(self, "zoom_hud") or not hasattr(self, "canvas"):
+        if not hasattr(self, "canvas"):
             return
-        self.zoom_hud.adjustSize()
-        margin = 18
-        x = self.canvas.width() - self.zoom_hud.width() - margin
-        y = self.canvas.height() - self.zoom_hud.height() - margin
-        self.zoom_hud.move(max(10, x), max(10, y))
-        self.zoom_hud.raise_()
+        cw, ch = self.canvas.width(), self.canvas.height()
+        dock_bottom_margin = 16
+        dock_y = ch - dock_bottom_margin
+        if hasattr(self, "floating_dock"):
+            self.floating_dock.adjustSize()
+            dx = (cw - self.floating_dock.width()) // 2
+            dy = ch - self.floating_dock.height() - dock_bottom_margin
+            self.floating_dock.move(max(10, dx), max(10, dy))
+            self.floating_dock.raise_()
+            dock_y = dy
+
+        # Float contextual tool options pill cleanly centered right above the dock
+        for pill in (getattr(self, "sub_options_widget", None), getattr(self, "shape_inspector", None)):
+            if pill is not None and pill.parent() is self.canvas:
+                px = (cw - pill.width()) // 2
+                py = max(10, dock_y - pill.height() - 10)
+                pill.move(max(10, px), py)
+                if pill.isVisible():
+                    pill.raise_()
+
+        if hasattr(self, "zoom_hud"):
+            self.zoom_hud.adjustSize()
+            margin = 16
+            x = cw - self.zoom_hud.width() - margin
+            y = ch - self.zoom_hud.height() - margin
+            # If the window is narrow, lift the zoom pill above the dock so they never collide.
+            if hasattr(self, "floating_dock") and x < self.floating_dock.x() + self.floating_dock.width() + 12:
+                y = max(10, dock_y - self.zoom_hud.height() - 10)
+            self.zoom_hud.move(max(10, x), max(10, y))
+            self.zoom_hud.raise_()
 
     def open_periodic_table(self) -> None:
         dialog = PeriodicTableDialog(self, on_insert=self._insert_stem_text_card)
@@ -5698,6 +5716,52 @@ class NotebookWindow(QMainWindow):
         self.canvas.setBackgroundBrush(QColor(str(theme["canvas"])))
         self.canvas.accent_color = QColor(accent)
         self.rebuild_swatches()
+        if hasattr(self, "floating_dock"):
+            self.floating_dock.setStyleSheet(
+                f"""
+                QWidget#SequoiaDock {{
+                    background: rgba(20, 26, 36, 228);
+                    border: 1px solid rgba(255, 255, 255, 36);
+                    border-radius: 18px;
+                }}
+                QWidget#DockSeparator {{ background: rgba(255, 255, 255, 42); }}
+                QPushButton#DockToolButton {{
+                    background: transparent;
+                    color: {theme['text']};
+                    border: 1px solid transparent;
+                    border-radius: 11px;
+                }}
+                QPushButton#DockToolButton:hover {{
+                    background: rgba(255, 255, 255, 26);
+                }}
+                QPushButton#DockToolButton:checked {{
+                    background: {accent};
+                    color: #081A20;
+                    border: 1px solid {accent};
+                }}
+                QPushButton#DockStemButton {{
+                    background: rgba(72, 221, 240, 28);
+                    color: {accent};
+                    border: 1px solid rgba(72, 221, 240, 96);
+                    border-radius: 11px;
+                    font-size: 18px;
+                    font-weight: 800;
+                }}
+                QPushButton#DockStemButton:hover {{
+                    background: {accent};
+                    color: #081A20;
+                }}
+                QPushButton#HeaderIconBtn {{
+                    background: transparent;
+                    color: {theme['text']};
+                    border: 1px solid transparent;
+                    border-radius: 8px;
+                }}
+                QPushButton#HeaderIconBtn:hover {{
+                    background: rgba(255, 255, 255, 26);
+                }}
+                """
+            )
         self.zoom_hud.setStyleSheet(
             f"""
             QWidget#ZoomHUD {{ background: {theme['surface']}; border: 1px solid {theme['border']}; border-radius: 13px; }}
@@ -6028,6 +6092,7 @@ class NotebookWindow(QMainWindow):
         elif mode_id == "SHAPE":
             self.shape_inspector.size_slider.setValue(max(1, min(20, round(self.canvas.pen_width))))
             self.shape_inspector.show()
+        self._reposition_zoom_hud()
 
     def set_pen_style(self, style: str) -> None:
         self.canvas.pen_style = style
@@ -6785,9 +6850,11 @@ class NotebookWindow(QMainWindow):
             f"$log = {ps_quote(str(log_path))}\n"
             "try {\n"
             "    [System.IO.File]::WriteAllText($marker, 'ready')\n"
-            f"    Wait-Process -Id {process_id} -ErrorAction SilentlyContinue\n"
-            "    $result = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS' -Wait -PassThru\n"
+            f"    Wait-Process -Id {process_id} -Timeout 12 -ErrorAction SilentlyContinue\n"
+            "    Start-Sleep -Milliseconds 600\n"
+            "    $result = Start-Process -FilePath $installer -ArgumentList '/SILENT /CLOSEAPPLICATIONS /NORESTART /SUPPRESSMSGBOXES' -Wait -PassThru\n"
             "    if ($result.ExitCode -ne 0) { throw \"Installer exited with code $($result.ExitCode)\" }\n"
+            "    Start-Sleep -Milliseconds 400\n"
             "    Start-Process -FilePath $app\n"
             "    Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue\n"
             "} catch {\n"
@@ -6837,6 +6904,8 @@ class NotebookWindow(QMainWindow):
                     workspace._allow_exit_without_confirmation = True
                 self.statusBar().showMessage("Installing the update. RobustNotes will restart shortly…", 5000)
                 QTimer.singleShot(250, QApplication.closeAllWindows)
+                # Ensure PyInstaller onefile / lingering threads release file locks cleanly.
+                QTimer.singleShot(1400, lambda: os._exit(0))
                 return
             if helper_process.poll() is not None:
                 QMessageBox.warning(
@@ -7592,10 +7661,10 @@ QPushButton#ProfileButton { color:#062128; background:#48DDF0; border:0; border-
 QPushButton#ProfileButton:hover { background:#72E8F6; }
 QLineEdit, QPlainTextEdit, QComboBox { color:#EEF4FA; background:#141A24; border:1px solid #263143; border-radius:10px; padding:9px 13px; selection-background-color:#1C7180; }
 QLineEdit:focus, QPlainTextEdit:focus { border-color:#48DDF0; background:#161D28; }
-QListWidget#DocumentShelf { background:#11161F; border:1px solid #202938; border-radius:16px; padding:14px; outline:none; }
-QListWidget#DocumentShelf::item { background:#171E2A; border:1px solid #253042; border-radius:12px; padding:14px 16px; margin:4px; color:#EDF2F9; }
-QListWidget#DocumentShelf::item:hover { background:#1C2533; border-color:#41526B; }
-QListWidget#DocumentShelf::item:selected { background:#182E3A; border:1px solid #48DDF0; color:#FFFFFF; }
+QListWidget#DocumentShelf { background:rgba(18, 24, 34, 0.55); border:1px solid rgba(255, 255, 255, 0.08); border-radius:16px; padding:10px; outline:none; }
+QListWidget#DocumentShelf::item { background:transparent; border:1px solid transparent; border-radius:12px; padding:2px; margin:2px 0; color:#EDF2F9; }
+QListWidget#DocumentShelf::item:hover { background:rgba(36, 48, 66, 0.55); border-color:rgba(255, 255, 255, 0.12); }
+QListWidget#DocumentShelf::item:selected { background:rgba(32, 62, 76, 0.72); border:1px solid #48DDF0; color:#FFFFFF; }
 QListWidget { background:#141A24; border:1px solid #263143; border-radius:10px; padding:6px; outline:none; }
 QListWidget::item { padding:10px 12px; border-radius:8px; }
 QListWidget::item:selected { background:#1E3A47; }
@@ -7698,6 +7767,91 @@ class WorkspaceWindow(QMainWindow):
         self.show_auth()
         if sys.platform == "win32":
             QTimer.singleShot(0, self.try_remembered_login)
+        if getattr(sys, "frozen", False):
+            # Silent background update check on launch (same pattern as BudgetWise AI)
+            QTimer.singleShot(1800, lambda: self.check_for_updates(silent=True))
+
+    def check_for_updates(self, silent: bool = False) -> None:
+        if getattr(self, "_ws_update_worker", None) is not None and self._ws_update_worker.isRunning():
+            return
+        worker = UpdateCheckWorker(APP_VERSION)
+        self._ws_update_worker = worker
+        worker.update_available.connect(self._on_workspace_update_available)
+        if not silent:
+            worker.up_to_date.connect(
+                lambda: QMessageBox.information(self, "Up to date", f"RobustNotes v{APP_VERSION} is the latest version.")
+            )
+            worker.request_failed.connect(
+                lambda msg: QMessageBox.warning(self, "Update check failed", msg)
+            )
+        worker.finished.connect(lambda: setattr(self, "_ws_update_worker", None))
+        retain_background_worker(worker)
+        worker.start()
+
+    def _on_workspace_update_available(self, version: str, url: str, digest: str, checksum_url: str = "") -> None:
+        if not getattr(sys, "frozen", False):
+            answer = QMessageBox.question(
+                self,
+                "Update available",
+                f"RobustNotes {version} is available (you are on v{APP_VERSION}). Open the GitHub release page?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if answer == QMessageBox.StandardButton.Yes:
+                QDesktopServices.openUrl(QUrl(f"https://github.com/{UPDATE_REPOSITORY}/releases/latest"))
+            return
+        answer = QMessageBox.question(
+            self,
+            "RobustNotes update available",
+            f"Version {version} is ready to download and install (current: v{APP_VERSION}).\n\n"
+            "The installer is SHA-256 verified, updates in place, and keeps all your notes. Update now?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        worker = UpdateDownloadWorker(version, url, digest, checksum_url)
+        self._ws_download_worker = worker
+        progress_dialog = QDialog(self)
+        progress_dialog.setWindowTitle(f"Updating to RobustNotes {version}")
+        progress_dialog.setFixedSize(380, 120)
+        progress_dialog.setStyleSheet(WORKSPACE_STYLE)
+        pl = QVBoxLayout(progress_dialog)
+        pl.setContentsMargins(20, 18, 20, 18)
+        status_lbl = QLabel(f"Downloading RobustNotes {version}… 0%")
+        pl.addWidget(status_lbl)
+        progress_dialog.show()
+        worker.progress.connect(lambda pct: status_lbl.setText(f"Downloading RobustNotes {version}… {pct}%"))
+        def on_ready(path: str) -> None:
+            progress_dialog.close()
+            # Flush any open documents before handing off to the installer.
+            for win in list(self.open_windows):
+                if isinstance(win, NotebookWindow):
+                    win.save_document()
+                elif isinstance(win, TextFileWindow):
+                    win.save_file()
+            self._allow_exit_without_confirmation = True
+            if hasattr(self, "open_windows") and self.open_windows and isinstance(self.open_windows[0], NotebookWindow):
+                self.open_windows[0].install_downloaded_update(path)
+                return
+            # Direct silent Inno Setup launch when no notebook window is open.
+            try:
+                subprocess.Popen(
+                    [path, "/SILENT", "/CLOSEAPPLICATIONS", "/NORESTART", "/SUPPRESSMSGBOXES"],
+                    close_fds=True,
+                )
+                QTimer.singleShot(250, QApplication.closeAllWindows)
+                QTimer.singleShot(1200, lambda: os._exit(0))
+            except OSError as error:
+                QMessageBox.warning(self, "Update failed", f"Could not launch the installer:\n{error}")
+        def on_fail(msg: str) -> None:
+            progress_dialog.close()
+            QMessageBox.warning(self, "Update failed", msg)
+        worker.installer_ready.connect(on_ready)
+        worker.request_failed.connect(on_fail)
+        worker.finished.connect(lambda: setattr(self, "_ws_download_worker", None))
+        retain_background_worker(worker)
+        worker.start()
 
     def build_document_page(self) -> QWidget:
         page = QWidget()
@@ -8142,6 +8296,8 @@ class WorkspaceWindow(QMainWindow):
         self.profile_menu.addSeparator()
         guide_action = self.profile_menu.addAction("Workspace guide…")
         guide_action.triggered.connect(lambda: OnboardingDialog(self).exec())
+        updates_action = self.profile_menu.addAction(f"Check for updates…  (v{APP_VERSION})")
+        updates_action.triggered.connect(lambda: self.check_for_updates(silent=False))
         change_password_action = self.profile_menu.addAction("Change password…")
         change_password_action.triggered.connect(self.change_password)
         lock_action = self.profile_menu.addAction("Lock workspace")
@@ -8637,6 +8793,14 @@ class WorkspaceWindow(QMainWindow):
                 action = related_menu.addAction(related_path.stem)
                 related_actions[action] = related_path
         related_menu.setEnabled(bool(related_actions))
+        menu.addSeparator()
+        delete_action = menu.addAction("Delete document…")
+        menu.setStyleSheet(
+            "QMenu { background:#161C27; color:#EDF3FA; border:1px solid #2C384B; padding:6px; border-radius:10px; }"
+            "QMenu::item { padding:8px 20px; border-radius:6px; }"
+            "QMenu::item:selected { background:#233345; }"
+            "QMenu::separator { height:1px; background:#253042; margin:5px 8px; }"
+        )
         chosen = menu.exec(self.documents_list.mapToGlobal(position))
         if chosen == rename:
             self.rename_document(path)
@@ -8649,8 +8813,48 @@ class WorkspaceWindow(QMainWindow):
             self.edit_document_organization(path)
         elif history is not None and chosen == history:
             self.restore_document_version(path)
+        elif chosen == delete_action:
+            self.delete_document(path)
         elif chosen in related_actions:
             self.open_selected_document_for_path(related_actions[chosen])
+
+    def delete_document(self, path: Path) -> None:
+        """Delete a workspace document, its assets, recovery snapshots, and metadata."""
+        answer = QMessageBox.warning(
+            self,
+            "Delete document?",
+            f"Permanently delete “{path.stem}”?\n\nThis removes the file, its saved pages, and local version snapshots.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        # Close any open editor window pointing at this file first.
+        for window in list(self.open_windows):
+            is_match = (
+                (isinstance(window, NotebookWindow) and window.document_path == path)
+                or (isinstance(window, TextFileWindow) and window.path == path)
+            )
+            if is_match:
+                if hasattr(self, "document_stack"):
+                    self.document_stack.removeWidget(window)
+                window.deleteLater()
+                self.open_windows.remove(window)
+        try:
+            path.unlink(missing_ok=True)
+            asset_dir = path.with_name(f"{path.stem}_assets")
+            if asset_dir.is_dir():
+                shutil.rmtree(asset_dir, ignore_errors=True)
+            history_dir = self.workspace_dir / ".robustnotes-recovery"
+            if history_dir.is_dir():
+                for snap in history_dir.glob(f"{path.name}.*.zip"):
+                    snap.unlink(missing_ok=True)
+            self.workspace_index.pop(path.name, None)
+            self.save_workspace_index()
+        except OSError as error:
+            QMessageBox.warning(self, "Could not delete document", str(error))
+            return
+        self.refresh_documents()
 
     def rename_document(self, path: Path) -> None:
         """Rename a workspace document and keep its local assets and links together."""
@@ -9045,15 +9249,61 @@ class WorkspaceWindow(QMainWindow):
             except OSError:
                 modified = ""
             badge_icon = "◇" if path.suffix == ".rboard" else "✎" if path.suffix == ".rnote" else "‹/›"
-            favorite_marker = "★  " if metadata.get("favorite") else ""
-            tag_str = "  ".join(f"#{t}" for t in tags_list[:3]) if tags_list else ""
-            details = "   ·   ".join(part for part in (kind, folder, tag_str, modified) if part)
+            badge_bg = "#2A2140" if path.suffix == ".rboard" else "#122E38" if path.suffix == ".rnote" else "#143025"
+            badge_fg = "#C09BFF" if path.suffix == ".rboard" else "#48DDF0" if path.suffix == ".rnote" else "#5CE69A"
+            fav_str = "★  " if metadata.get("favorite") else ""
+            item = QListWidgetItem()
+            item.setData(Qt.ItemDataRole.UserRole, str(path))
+            item.setSizeHint(QSize(0, 62))
+            self.documents_list.addItem(item)
+
+            row_widget = QWidget()
+            row_widget.setStyleSheet("background: transparent;")
+            row_layout = QHBoxLayout(row_widget)
+            row_layout.setContentsMargins(12, 8, 14, 8)
+            row_layout.setSpacing(12)
+
+            icon_pill = QLabel(badge_icon)
+            icon_pill.setFixedSize(36, 36)
+            icon_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            icon_pill.setStyleSheet(
+                f"background: {badge_bg}; color: {badge_fg}; border-radius: 10px; font-size: 16px; font-weight: 800;"
+            )
+            row_layout.addWidget(icon_pill)
+
+            text_col = QVBoxLayout()
+            text_col.setSpacing(2)
+            title_lbl = QLabel(f"{fav_str}{path.stem}")
+            title_lbl.setStyleSheet("color: #F2F6FC; font-size: 14px; font-weight: 700; background: transparent;")
+            text_col.addWidget(title_lbl)
+            meta_parts = [kind]
+            if tags_list:
+                meta_parts.append(" ".join(f"#{t}" for t in tags_list[:3]))
             backlinks = [name for name, record in self.workspace_index.items() if path.name in record.get("links", [])]
             if backlinks:
-                details += f"   ·   {len(backlinks)} backlink{'s' if len(backlinks) != 1 else ''}"
-            item = QListWidgetItem(f"{favorite_marker}{badge_icon}   {path.stem}\n      {details}")
-            item.setData(Qt.ItemDataRole.UserRole, str(path))
-            self.documents_list.addItem(item)
+                meta_parts.append(f"{len(backlinks)} backlink{'s' if len(backlinks) != 1 else ''}")
+            sub_lbl = QLabel("  ·  ".join(meta_parts))
+            sub_lbl.setStyleSheet("color: #7E8EA6; font-size: 11px; background: transparent;")
+            text_col.addWidget(sub_lbl)
+            row_layout.addLayout(text_col, 1)
+
+            if folder:
+                f_color = STEM_SUBJECT_COLORS.get(folder, "#94A3B8")
+                folder_pill = QLabel(folder)
+                folder_pill.setStyleSheet(
+                    f"background: rgba(255,255,255,0.06); color: {f_color}; border: 1px solid rgba(255,255,255,0.10); "
+                    f"border-radius: 10px; padding: 3px 10px; font-size: 11px; font-weight: 700;"
+                )
+                row_layout.addWidget(folder_pill)
+
+            if modified:
+                date_lbl = QLabel(modified)
+                date_lbl.setStyleSheet("color: #7B8AA0; font-size: 11px; font-weight: 600; background: transparent;")
+                date_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                date_lbl.setMinimumWidth(120)
+                row_layout.addWidget(date_lbl)
+
+            self.documents_list.setItemWidget(item, row_widget)
         count = self.documents_list.count()
         self.document_count.setText(f"{count} result{'s' if count != 1 else ''}" if terms else f"{count} item{'s' if count != 1 else ''}")
         self.update_study_review_button()
