@@ -34,7 +34,7 @@ from typing import Any, Optional, Sequence, TypedDict, cast
 from urllib.parse import urlencode, urlparse
 
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 UPDATE_REPOSITORY = "specrthyahskod/RobustNotes"
 
 
@@ -3804,30 +3804,21 @@ class SmoothCanvasView(QGraphicsView):
             QTimer.singleShot(0, self.fit_page_width)
 
     def fit_page(self) -> None:
-        scene = self.current_page_scene()
-        if not scene or self.viewport().width() <= 0 or self.viewport().height() <= 0:
-            return
-        self.resetTransform()
-        margin = 10
-        self.fitInView(scene.page_rect.adjusted(-margin, -margin, margin, margin), Qt.AspectRatioMode.KeepAspectRatio)
-        self.fit_mode = "page"
-        self.current_zoom = self.transform().m11()
-        self.zoom_changed.emit(self.current_zoom)
+        self._lock_slide_90_center()
 
     def fit_page_width(self) -> None:
+        self._lock_slide_90_center()
+
+    def _lock_slide_90_center(self) -> None:
         scene = self.current_page_scene()
-        available_width = self.viewport().width() - 8
-        if scene is None or available_width <= 0 or scene.page_rect.width() <= 0:
+        if scene is None:
             return
         self.resetTransform()
-        # Width-fit is a layout operation, so allow a smaller scale than the
-        # manual zoom slider's minimum on narrow windows. This guarantees that
-        # the whole sheet remains visible horizontally.
-        target_zoom = max(0.05, min(self.MAX_ZOOM, available_width / scene.page_rect.width()))
+        target_zoom = 0.90
         self.scale(target_zoom, target_zoom)
         self.centerOn(scene.page_rect.center())
-        self.fit_mode = "width"
-        self.current_zoom = self.transform().m11()
+        self.fit_mode = "locked"
+        self.current_zoom = target_zoom
         self.zoom_changed.emit(self.current_zoom)
 
     def center_page(self) -> None:
@@ -3836,15 +3827,8 @@ class SmoothCanvasView(QGraphicsView):
             self.centerOn(scene.page_rect.center())
 
     def set_zoom(self, target_zoom: float) -> None:
-        if self.navigation_locked:
-            return
-        target_zoom = max(self.MIN_ZOOM, min(self.MAX_ZOOM, target_zoom))
-        current = max(self.transform().m11(), 0.001)
-        factor = target_zoom / current
-        self.scale(factor, factor)
-        self.fit_mode = "manual"
-        self.current_zoom = self.transform().m11()
-        self.zoom_changed.emit(self.current_zoom)
+        # Magnification is intentionally locked at 90% centered for a rock-solid writing pad feel.
+        self._lock_slide_90_center()
 
     def _page_point(self, point: QPointF, inset: float = 0.0) -> QPointF:
         """Keep drawing coordinates inside the printable page rectangle."""
@@ -4689,13 +4673,8 @@ class SmoothCanvasView(QGraphicsView):
         super().keyReleaseEvent(event)
 
     def wheelEvent(self, event) -> None:  # noqa: N802 - Qt override
-        if self.navigation_locked:
-            event.ignore()
-            return
-        delta = event.angleDelta().y()
-        if delta:
-            self.zoom_by(1.12 if delta > 0 else 1.0 / 1.12)
-        event.accept()
+        # Keep magnification locked at 90% centered; ignore scroll-wheel zooming.
+        event.ignore()
 
 
 # ---------------------------------------------------------------------------
@@ -5662,18 +5641,16 @@ class NotebookWindow(QMainWindow):
         if hasattr(self, "zoom_hud"):
             self.zoom_hud.hide()
 
+    def _show_zoom_hud_temporarily(self) -> None:
+        # Magnification system removed — slide is permanently locked at 90% centered.
+        if hasattr(self, "zoom_hud"):
+            self.zoom_hud.hide()
+
     def _hide_sub_options(self) -> None:
         if hasattr(self, "sub_options_widget"):
             self.sub_options_widget.hide()
         if hasattr(self, "shape_inspector"):
             self.shape_inspector.hide()
-
-    def _show_zoom_hud_temporarily(self) -> None:
-        if hasattr(self, "zoom_hud"):
-            self.zoom_hud.show()
-            self.zoom_hud.raise_()
-        if hasattr(self, "zoom_autohide_timer"):
-            self.zoom_autohide_timer.start()
 
     def _show_sub_options_temporarily(self) -> None:
         if hasattr(self, "sub_options_autohide_timer"):
@@ -5749,16 +5726,7 @@ class NotebookWindow(QMainWindow):
                     pill.raise_()
 
         if hasattr(self, "zoom_hud"):
-            self.zoom_hud.adjustSize()
-            margin = 0
-            x = cw - self.zoom_hud.width() - 12
-            y = ch - self.zoom_hud.height() - margin
-            # If the window is narrow, lift the zoom pill above the dock so they never collide.
-            if hasattr(self, "floating_dock") and x < self.floating_dock.x() + self.floating_dock.width() + 12:
-                y = max(10, dock_y - self.zoom_hud.height() - 8)
-            self.zoom_hud.move(max(10, x), max(10, y))
-            if self.zoom_hud.isVisible():
-                self.zoom_hud.raise_()
+            self.zoom_hud.hide()
 
     def open_periodic_table(self) -> None:
         dialog = PeriodicTableDialog(self, on_insert=self._insert_stem_text_card)
@@ -6375,10 +6343,74 @@ class NotebookWindow(QMainWindow):
         self.append_ai_message("assistant", answer)
         self.ai_status_label.setText(f"Ready · local model {self.ai_model}")
 
+    def _generate_local_study_reply(self, question: str) -> str:
+        """Built-in offline STEM study assistant used when no external AI endpoint is running."""
+        q_low = (question or "").casefold()
+        scene = self.canvas.current_page_scene()
+        formulas: list[str] = []
+        notes: list[str] = []
+        if scene is not None:
+            for item in scene.items():
+                if isinstance(item, LatexFormulaItem) and item.latex.strip():
+                    formulas.append(item.latex.strip())
+                elif isinstance(item, CanvasTextItem) and item.toPlainText().strip():
+                    notes.append(item.toPlainText().strip())
+            if scene.ocr_text.strip():
+                notes.append(scene.ocr_text.strip())
+            if scene.source_text.strip():
+                notes.append(scene.source_text.strip())
+
+        wants_quiz = any(w in q_low for w in ("quiz", "question", "practice", "test"))
+        if wants_quiz:
+            qs: list[str] = []
+            for idx, f in enumerate(formulas[:3], 1):
+                qs.append(
+                    f"<b>Q{idx}.</b> Define each variable and state the SI units in the formula <code>{html.escape(f)}</code>.<br>"
+                    f"<i>Answer:</i> Check the physical meaning and dimensions of both sides to verify dimensional consistency."
+                )
+            defaults = [
+                ("Explain the difference between speed and velocity and give one real-world example.",
+                 "Speed is scalar (magnitude only); velocity is a vector (magnitude + direction). A car moving around a circular track at constant speed has changing velocity."),
+                ("In Chemistry, what does a negative Gibbs free energy (ΔG &lt; 0) indicate about a reaction?",
+                 "The reaction is thermodynamically spontaneous (exergonic) in the forward direction under constant temperature and pressure."),
+                ("In Calculus, what does the derivative f′(x) represent geometrically?",
+                 "The slope of the tangent line to the curve y = f(x) at point x (instantaneous rate of change)."),
+            ]
+            while len(qs) < 3:
+                num = len(qs) + 1
+                dq, da = defaults[(num - 1) % len(defaults)]
+                qs.append(f"<b>Q{num}.</b> {dq}<br><i>Answer:</i> {da}")
+            return "<b>Offline Study Helper (3 Practice Questions)</b><br><br>" + "<br><br>".join(qs)
+
+        lines = ["<b>Offline Study Helper</b><br>No external AI server is connected right now, so here is a quick breakdown from your current slide:"]
+        if formulas:
+            lines.append("<br><b>Equations on this slide:</b><br>" + "<br>".join(f"• <code>{html.escape(f)}</code>" for f in formulas[:8]))
+        if notes:
+            preview = " ".join(notes)[:420]
+            lines.append(f"<br><b>Slide text summary:</b><br>{html.escape(preview)}")
+        if not formulas and not notes:
+            lines.append(
+                "<br>This slide currently has no typed text or LaTeX formulas yet. "
+                "Add a LaTeX equation (<b>∑</b>) or text box (<b>T</b>), then tap <b>Quiz me</b> or <b>Explain steps</b>."
+            )
+        return "\n".join(lines)
+
     def on_ai_error(self, error: str) -> None:
+        last_user = ""
+        for msg in reversed(self.ai_history):
+            if msg.get("role") == "user":
+                last_user = str(msg.get("content", ""))
+                break
+        if "10061" in error or "refused" in error.casefold() or "connect" in error.casefold():
+            self.ai_task_mode = None
+            reply = self._generate_local_study_reply(last_user)
+            self.ai_history.append({"role": "assistant", "content": reply})
+            self.append_ai_message("assistant", reply)
+            self.ai_status_label.setText("Offline Study Helper active · configure Model for live AI")
+            return
         self.ai_task_mode = None
         self.append_ai_message("assistant", error)
-        self.ai_status_label.setText("Local model request did not complete")
+        self.ai_status_label.setText("AI request did not complete")
 
     def release_ai_worker(self) -> None:
         if self.ai_worker is not None:
