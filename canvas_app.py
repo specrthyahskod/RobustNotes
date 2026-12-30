@@ -34,7 +34,7 @@ from typing import Any, Optional, Sequence, TypedDict, cast
 from urllib.parse import urlencode, urlparse
 
 
-APP_VERSION = "0.8.1"
+APP_VERSION = "0.9.0"
 UPDATE_REPOSITORY = "specrthyahskod/RobustNotes"
 
 
@@ -1315,9 +1315,65 @@ class FunkwhaleMusicPlayerDialog(QDialog):
         header.addWidget(self.configure_button)
         root.addLayout(header)
 
-        self.connection_status = QLabel("Ready to play · close anytime to keep music playing")
+        self.connection_status = QLabel("Open Spotify, Apple Music, or Deezer in your browser — or play offline focus soundscapes & local files.")
         self.connection_status.setObjectName("Muted")
+        self.connection_status.setWordWrap(True)
         root.addWidget(self.connection_status)
+
+        # Streaming Web Player Launcher (redirects to user's browser for secure login)
+        streaming_card = QFrame()
+        streaming_card.setObjectName("Card")
+        streaming_layout = QVBoxLayout(streaming_card)
+        streaming_layout.setContentsMargins(14, 10, 14, 10)
+        streaming_layout.setSpacing(8)
+        st_title = QLabel("WEB MUSIC SERVICES  ·  SIGN IN VIA BROWSER")
+        st_title.setObjectName("Eyebrow")
+        streaming_layout.addWidget(st_title)
+
+        svc_row = QHBoxLayout()
+        svc_row.setSpacing(8)
+        for label, color, url in [
+            ("Spotify", "#1DB954", "https://open.spotify.com/"),
+            ("Apple Music", "#FA243C", "https://music.apple.com/"),
+            ("Deezer", "#A238FF", "https://www.deezer.com/"),
+            ("YouTube Music", "#FF4E45", "https://music.youtube.com/"),
+        ]:
+            btn = QPushButton(f"↗  {label}")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(f"Open {label} in your browser to sign in and listen")
+            btn.setStyleSheet(
+                f"QPushButton {{ background: rgba(255,255,255,0.05); color: #F8FAFC; "
+                f"border: 1px solid {color}; border-radius: 9px; padding: 7px 10px; font-weight: 700; }}"
+                f"QPushButton:hover {{ background: {color}; color: #090D14; }}"
+            )
+            btn.clicked.connect(lambda _=False, u=url, n=label: self._open_streaming_service(n, u))
+            svc_row.addWidget(btn, 1)
+        streaming_layout.addLayout(svc_row)
+
+        link_row = QHBoxLayout()
+        self.custom_playlist_url = QLineEdit(str(settings.value("customMusicPlaylistUrl", "")))
+        self.custom_playlist_url.setPlaceholderText("Paste a shared Spotify / Apple Music / Deezer playlist link…")
+        link_row.addWidget(self.custom_playlist_url, 1)
+        open_link_btn = QPushButton("Open link  ↗")
+        open_link_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        open_link_btn.clicked.connect(self._open_custom_playlist_url)
+        link_row.addWidget(open_link_btn)
+        streaming_layout.addLayout(link_row)
+
+        # Offline procedural focus soundscapes (zero internet, zero login)
+        ambient_row = QHBoxLayout()
+        ambient_lbl = QLabel("OFFLINE FOCUS:")
+        ambient_lbl.setObjectName("Muted")
+        ambient_row.addWidget(ambient_lbl)
+        for amb_label, amb_kind in [("Brown Noise", "brown"), ("Pink Noise", "pink"), ("Soft Rain", "rain")]:
+            abtn = QPushButton(amb_label)
+            abtn.setObjectName("TileActionBtn")
+            abtn.setCursor(Qt.CursorShape.PointingHandCursor)
+            abtn.clicked.connect(lambda _=False, k=amb_kind, l=amb_label: self._play_offline_soundscape(k, l))
+            ambient_row.addWidget(abtn)
+        ambient_row.addStretch(1)
+        streaming_layout.addLayout(ambient_row)
+        root.addWidget(streaming_card)
 
         self.server_label = QLabel(self.server_url)
         self.server_label.setObjectName("Muted")
@@ -1515,6 +1571,64 @@ class FunkwhaleMusicPlayerDialog(QDialog):
         self.focus_timer.timeout.connect(self.tick_focus_session)
         self.setStyleSheet(WORKSPACE_STYLE)
         self.change_source()
+
+    def _open_streaming_service(self, name: str, url: str) -> None:
+        QDesktopServices.openUrl(QUrl(url))
+        self.connection_status.setText(f"Opened {name} in your default browser — sign in there to play music.")
+
+    def _open_custom_playlist_url(self) -> None:
+        raw = self.custom_playlist_url.text().strip()
+        parsed = urlparse(raw)
+        if parsed.scheme != "https" or not parsed.hostname:
+            self.connection_status.setText("Enter a valid https:// Spotify, Apple Music, Deezer, or YouTube Music link.")
+            return
+        self.settings.setValue("customMusicPlaylistUrl", raw)
+        QDesktopServices.openUrl(QUrl(raw))
+        self.connection_status.setText(f"Opened playlist in browser ({parsed.hostname}).")
+
+    def _play_offline_soundscape(self, kind: str, label: str) -> None:
+        if self.player is None:
+            self.connection_status.setText("Audio playback is unavailable.")
+            return
+        try:
+            import numpy as np
+            sr = 22050
+            seconds = 8
+            rng = np.random.default_rng()
+            white = rng.standard_normal(sr * seconds)
+            if kind == "brown":
+                sig = np.cumsum(white)
+                sig -= np.mean(sig)
+            elif kind == "pink":
+                b = [0.049922, -0.095993, 0.050612, -0.004408]
+                a = [1.0, -2.494956, 2.017265, -0.522189]
+                # Simple moving-average smoothing (no scipy required)
+                kernel = np.array([0.08, 0.16, 0.24, 0.24, 0.16, 0.08, 0.04])
+                sig = np.convolve(white, kernel, mode="same")
+                _ = (a, b)
+            else:  # soft rain
+                kernel = np.array([0.12, 0.22, 0.32, 0.22, 0.12])
+                base = np.convolve(white, kernel, mode="same")
+                drops = (rng.random(len(white)) > 0.996).astype(float) * rng.uniform(0.3, 1.0, len(white))
+                drop_k = np.exp(-np.linspace(0, 6, 120))
+                sig = base * 0.45 + np.convolve(drops, drop_k, mode="same") * 0.35
+            peak = float(np.max(np.abs(sig))) or 1.0
+            pcm = (sig / peak * 0.45 * 32767.0).astype(np.int16)
+            temp_wav = Path(tempfile.gettempdir()) / f"robustnotes-ambient-{kind}.wav"
+            with wave.open(str(temp_wav), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sr)
+                wf.writeframes(pcm.tobytes())
+            self._repeat = True
+            self.repeat_button.setChecked(True)
+            self.player.setSource(QUrl.fromLocalFile(str(temp_wav)))
+            self.player.play()
+            self.now_playing.setText(label)
+            self.now_artist.setText("Offline Focus Soundscape · Looping")
+            self.connection_status.setText(f"Playing offline {label} — zero internet needed.")
+        except Exception as exc:
+            self.connection_status.setText(f"Could not start soundscape: {exc}")
 
     def change_source(self, *_args):
         is_local = self.source_combo.currentData() == "local"
