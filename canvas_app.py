@@ -34,7 +34,7 @@ from typing import Any, Optional, Sequence, TypedDict, cast
 from urllib.parse import urlencode, urlparse
 
 
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 UPDATE_REPOSITORY = "specrthyahskod/RobustNotes"
 
 
@@ -4057,19 +4057,36 @@ class SmoothCanvasView(QGraphicsView):
                 event.accept()
                 return
 
-        # In lasso mode, clicking an existing item selects/moves it. Dragging
-        # empty canvas starts a new lasso selection.
+        # In lasso mode, if items are already selected and the user presses/holds
+        # anywhere inside their combined bounding box (+20px padding), drag ALL
+        # selected items smoothly — works for thin text & stylus hold-tap!
         if self.current_mode == "LASSO":
+            selected_now = [s for s in scene.selectedItems() if s is not scene.bg_item]
+            if selected_now and not (event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+                combined = QRectF()
+                for s in selected_now:
+                    combined = combined.united(s.sceneBoundingRect())
+                if combined.adjusted(-20, -20, 20, 20).contains(scene_pos):
+                    self._lasso_dragging = True
+                    self._lasso_drag_origin = QPointF(scene_pos)
+                    self.moving_items_before = [
+                        (s, QPointF(s.pos()), s.scale()) for s in selected_now
+                    ]
+                    self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+                    event.accept()
+                    return
             item = scene.itemAt(scene_pos, self.transform())
             if item is not None and item is not scene.bg_item:
                 if not (event.modifiers() & Qt.KeyboardModifier.ControlModifier) and not item.isSelected():
                     scene.clearSelection()
-                super().mousePressEvent(event)
+                item.setSelected(True)
+                selected_now = [s for s in scene.selectedItems() if s is not scene.bg_item]
+                self._lasso_dragging = True
+                self._lasso_drag_origin = QPointF(scene_pos)
                 self.moving_items_before = [
-                    (selected, QPointF(selected.pos()), selected.scale())
-                    for selected in scene.selectedItems()
-                    if selected is not scene.bg_item
+                    (s, QPointF(s.pos()), s.scale()) for s in selected_now
                 ]
+                self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
                 event.accept()
                 return
 
@@ -4116,6 +4133,14 @@ class SmoothCanvasView(QGraphicsView):
             self.last_pan_pos = event.position()
             self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - round(delta.x()))
             self.verticalScrollBar().setValue(self.verticalScrollBar().value() - round(delta.y()))
+            event.accept()
+            return
+
+        if getattr(self, "_lasso_dragging", False) and self.moving_items_before is not None:
+            scene_pos = self.mapToScene(event.position().toPoint())
+            delta = scene_pos - self._lasso_drag_origin
+            for item, old_pos, _old_scale in self.moving_items_before:
+                item.setPos(old_pos + delta)
             event.accept()
             return
 
@@ -4191,7 +4216,11 @@ class SmoothCanvasView(QGraphicsView):
         scene = self.current_page_scene()
 
         if self.moving_items_before is not None:
-            super().mouseReleaseEvent(event)
+            if getattr(self, "_lasso_dragging", False):
+                self._lasso_dragging = False
+                self.update_tool_cursor()
+            else:
+                super().mouseReleaseEvent(event)
             if scene:
                 changed_items: list[QGraphicsItem] = []
                 before_positions: list[QPointF] = []
@@ -4681,13 +4710,42 @@ class SmoothCanvasView(QGraphicsView):
 # Floating canvas controls
 # ---------------------------------------------------------------------------
 
+class StylusTapButton(QPushButton):
+    """QPushButton that responds instantaneously to single stylus TabletPress & TouchBegin."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._last_stylus_tap = 0.0
+        self.setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents, True)
+
+    def event(self, evt) -> bool:  # noqa: N802 - Qt override
+        if evt.type() in (QEvent.Type.TabletPress, QEvent.Type.TouchBegin):
+            now = time.monotonic()
+            if (now - self._last_stylus_tap) > 0.18:
+                self._last_stylus_tap = now
+                self.click()
+            evt.accept()
+            return True
+        if evt.type() in (QEvent.Type.TabletRelease, QEvent.Type.TouchEnd):
+            evt.accept()
+            return True
+        return super().event(evt)
+
+
 class ToolSubOptionsWidget(QWidget):
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.setObjectName("FloatingPanel")
+        # Crucial so Qt actually paints CSS background & rounded border on a QWidget subclass!
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.sub_layout = QHBoxLayout(self)
-        self.sub_layout.setContentsMargins(8, 6, 8, 6)
-        self.sub_layout.setSpacing(7)
+        self.sub_layout.setContentsMargins(12, 6, 12, 6)
+        self.sub_layout.setSpacing(6)
+        shadow = QGraphicsDropShadowEffect(self)
+        shadow.setBlurRadius(24)
+        shadow.setOffset(0, 6)
+        shadow.setColor(QColor(0, 0, 0, 175))
+        self.setGraphicsEffect(shadow)
         self.hide()
 
 
@@ -4696,9 +4754,15 @@ class ShapeInspectorPopup(QWidget):
         super().__init__(parent)
         self.canvas = canvas
         self.setObjectName("FloatingPanel")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(8, 6, 8, 6)
-        layout.setSpacing(7)
+        layout.setContentsMargins(12, 6, 12, 6)
+        layout.setSpacing(6)
+        shadow = QGraphicsDropShadowEffect(self)
+        shadow.setBlurRadius(24)
+        shadow.setOffset(0, 6)
+        shadow.setColor(QColor(0, 0, 0, 175))
+        self.setGraphicsEffect(shadow)
 
         title = QLabel("SHAPE STYLE")
         title.setObjectName("PanelHeading")
@@ -5131,7 +5195,7 @@ class NotebookWindow(QMainWindow):
             ("IMAGE", "Insert image", ""),
         ]
         for mode, label, shortcut in tools:
-            button = QPushButton()
+            button = StylusTapButton()
             button.setObjectName("DockToolButton")
             button.setCheckable(mode != "IMAGE")
             button.setFixedSize(44, 44)
@@ -5141,7 +5205,6 @@ class NotebookWindow(QMainWindow):
             tip = f"{label}  ·  {shortcut}" if shortcut else label
             button.setToolTip(tip)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents, True)
             button.clicked.connect(
                 lambda checked=False, selected=mode: self._handle_dock_tool_tap(selected)
             )
@@ -5156,7 +5219,7 @@ class NotebookWindow(QMainWindow):
         dock_layout.addSpacing(5)
 
         # Scientific / STEM tools in the dock with custom vector icons
-        self.latex_top_btn = QPushButton()
+        self.latex_top_btn = StylusTapButton()
         self.latex_top_btn.setObjectName("DockStemButton")
         self.latex_top_btn.setFixedSize(44, 44)
         self.latex_top_btn.setIcon(self.make_tool_icon("LATEX", "#48DDF0"))
@@ -5167,13 +5230,13 @@ class NotebookWindow(QMainWindow):
         dock_layout.addWidget(self.latex_top_btn)
         self.tool_buttons["LATEX"] = self.latex_top_btn
 
-        self.stem_tools_btn = QPushButton()
+        self.stem_tools_btn = StylusTapButton()
         self.stem_tools_btn.setObjectName("DockStemButton")
         self.stem_tools_btn.setFixedSize(44, 44)
         self.stem_tools_btn.setIcon(self.make_tool_icon("STEM", "#5CE69A"))
         self.stem_tools_btn.setIconSize(QSize(24, 24))
         self.stem_tools_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.stem_tools_btn.setToolTip("STEM Tools: Periodic Table, Graph Plotter, Constants, Calculator, Ruler, Compass")
+        self.stem_tools_btn.setToolTip("STEM Tools: Desmos, Periodic Table, Constants, Calculator, Ruler, Compass")
         self.stem_tools_btn.clicked.connect(self.show_stem_tools_menu)
         dock_layout.addWidget(self.stem_tools_btn)
 
@@ -8378,97 +8441,174 @@ class NotebookWindow(QMainWindow):
             self.shortcuts.append(shortcut)
 
 class OnboardingDialog(QDialog):
-    """A short, skippable introduction shown once after creating a profile."""
+    """Sleek 4-step studio walkthrough designed for new STEM smart-board users."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Welcome to RobustNotes")
+        self.setWindowTitle("Welcome to RobustNotes Studio")
         self.setModal(True)
-        self.setMinimumSize(760, 540)
+        self.resize(840, 560)
+        self.setMinimumSize(760, 520)
         self.setObjectName("Onboarding")
+
         root = QVBoxLayout(self)
-        root.setContentsMargins(42, 34, 42, 28)
-        root.setSpacing(18)
-        root.addWidget(full_logo_label(220, 56), 0, Qt.AlignmentFlag.AlignLeft)
+        root.setContentsMargins(36, 26, 36, 24)
+        root.setSpacing(16)
+
+        # Header: Logo + Progress Dots
+        top = QHBoxLayout()
+        top.addWidget(full_logo_label(184, 46), 0, Qt.AlignmentFlag.AlignLeft)
+        top.addStretch(1)
+        self.progress_dots: list[QFrame] = []
+        for _ in range(4):
+            dot = QFrame()
+            dot.setFixedSize(28, 5)
+            dot.setStyleSheet("background: #263143; border-radius: 2px;")
+            top.addWidget(dot)
+            self.progress_dots.append(dot)
+        root.addLayout(top)
+
         self.pages = QStackedWidget()
-        pages = [
-            ("Make space for your thinking.", "Create a calm home for class notes, project ideas, code snippets, and visual planning. Everything in this workspace is saved locally on this device.", "01  ·  YOUR SPACE", "✧", "A workspace\nthat feels like yours", "CAPTURE  ·  SHAPE  ·  KEEP"),
-            ("Choose the right canvas.", "NOTEBOOKS  ·  Write by hand, import PDFs, and keep ideas in pages.\nTEXT FILES  ·  Keep plain text, Markdown, or Python files close at hand.\nWHITEBOARDS  ·  Spread out with an open, spacious canvas for diagrams and brainstorming.", "02  ·  THREE WAYS TO WORK", "▤", "Three formats,\none home", "PAGES  ·  TEXT  ·  CANVAS"),
-            ("A focused toolset, ready when you are.", "Use pen, highlighter, lasso, shapes, and laser on the notebook canvas. Add practical measuring tools and a calculator from the tools menu. Your notes remain yours; local AI options can be configured later in the editor.", "03  ·  CREATE AND EXPLORE", "⌁", "Tools that keep\nyou in flow", "INK  ·  SHAPES  ·  IDEAS"),
-            ("Pick up right where you left off.", "Your dashboard keeps recent work together. Reopen a file with one click, rename it from its editor, and create something new whenever an idea arrives. You can revisit this introduction from the dashboard help menu.", "04  ·  YOUR NEXT STEP", "↗", "From first thought\nto finished work", "RECENTS  ·  REOPEN  ·  CONTINUE"),
+        steps = [
+            (
+                "01 · SMART BOARD STUDIO",
+                "Write like an iPad on a pitch-black slide.",
+                "RobustNotes is built for smooth, distraction-free STEM teaching and studying — with a locked 90% centered slide and a frosted bottom dock.",
+                [
+                    ("PEN", "Goodnotes Pen System", "Fountain, Ballpoint & Brush nibs with optimal locked smoothness."),
+                    ("PENCIL", "Graphite Pencil & Highlighter", "Sketch diagrams softly or snap straight lines over key formulas."),
+                    ("LASER", "Auto-Fade Laser Pointer", "Teach and point naturally — trails vanish automatically."),
+                    ("LASSO", "Smart Hold-to-Drag Lasso", "Circle text or ink, then press and hold anywhere inside to move."),
+                ],
+            ),
+            (
+                "02 · PHYSICS, CHEMISTRY & MATH",
+                "Every STEM tool one tap away.",
+                "Tap the ∑ LaTeX button or the emerald ⚗ flask right in the bottom dock to drop precision equations, graphs, and instruments onto your slide.",
+                [
+                    ("LATEX", "Offline LaTeX + SymPy", "Type equations live, insert STEM snippets, double-click to edit."),
+                    ("STEM", "Desmos Graphing Calculator", "Graph functions, derivatives & sliders and snapshot to your slide."),
+                    ("SHAPE", "Periodic Table & Constants", "118-element table + Physics/Chemistry constants & unit converter."),
+                    ("LINE", "Real Ruler & Compass", "Movable glass ruler and resizable drafting compass right on canvas."),
+                ],
+            ),
+            (
+                "03 · FOCUS & STUDY TOOLS",
+                "Stay in flow with Music Pod & AI Helper.",
+                "Play Spotify, Apple Music, Deezer, or YT Music inside the app, use offline focus soundscapes, and study directly from your slides.",
+                [
+                    ("IMAGE", "Embedded Music Pod", "Sign in once inside the app — or play Brown/Pink Noise & Soft Rain offline."),
+                    ("TEXT", "AI Study Helper", "Summarize slides, explain steps, or generate 3 practice questions offline."),
+                    ("ERASER", "Background System Tray", "Close the window to stay lightweight in your Windows system tray."),
+                    ("PEN", "Private Local Storage", "All notebooks, profiles, and encrypted backups stay on your PC."),
+                ],
+            ),
+            (
+                "04 · QUICK CHEAT SHEET",
+                "You’re ready to build great notes.",
+                "Single-tap any dock icon with your stylus. Double-tap any pen tool to toggle the color palette. Here are the fastest shortcuts:",
+                [
+                    ("PEN", "P  Pen   ·   C  Pencil", "H  Highlighter   ·   Z  Laser   ·   E  Eraser"),
+                    ("LASSO", "L  Lasso   ·   S  Shapes", "I  Line   ·   T  Text Box   ·   Del  Remove"),
+                    ("LATEX", "M / Ctrl+L  LaTeX Studio", "Ctrl+Z  Undo   ·   Ctrl+Y  Redo   ·   Ctrl+N  New Slide"),
+                    ("STEM", "1 – 6  Ink Color Swatches", "Space + Drag  Pan   ·   Ctrl+K  Command Palette"),
+                ],
+            ),
         ]
-        for title, description, kicker, symbol, visual_title, visual_caption in pages:
+
+        for kicker, headline, subtitle, cards in steps:
             page = QWidget()
-            layout = QHBoxLayout(page)
-            layout.setContentsMargins(0, 12, 0, 12)
-            layout.setSpacing(22)
-            visual = QFrame()
-            visual.setObjectName("OnboardVisual")
-            visual.setMinimumWidth(205)
-            visual.setMaximumWidth(235)
-            visual_layout = QVBoxLayout(visual)
-            visual_layout.setContentsMargins(22, 22, 22, 22)
-            visual_layout.addWidget(QLabel("YOUR WORKSPACE"))
-            visual_mark = QLabel(symbol)
-            visual_mark.setObjectName("OnboardSymbol")
-            visual_layout.addWidget(visual_mark, 1, Qt.AlignmentFlag.AlignCenter)
-            visual_heading = QLabel(visual_title)
-            visual_heading.setObjectName("VisualHeading")
-            visual_heading.setWordWrap(True)
-            visual_layout.addWidget(visual_heading)
-            visual_caption_label = QLabel(visual_caption)
-            visual_caption_label.setObjectName("Eyebrow")
-            visual_caption_label.setWordWrap(True)
-            visual_layout.addWidget(visual_caption_label)
-            layout.addWidget(visual)
-            content = QVBoxLayout()
-            content.setContentsMargins(0, 14, 0, 10)
-            content.addStretch(1)
-            line = QLabel(kicker)
-            line.setObjectName("Eyebrow")
-            headline = QLabel(title)
-            headline.setObjectName("Hero")
-            headline.setWordWrap(True)
-            body = QLabel(description)
-            body.setObjectName("Body")
-            body.setWordWrap(True)
-            body.setAlignment(Qt.AlignmentFlag.AlignTop)
-            headline.setStyleSheet("font-size:30px")
-            content.addWidget(line)
-            content.addSpacing(10)
-            content.addWidget(headline)
-            content.addSpacing(10)
-            content.addWidget(body)
-            content.addStretch(2)
-            layout.addLayout(content, 1)
+            pl = QVBoxLayout(page)
+            pl.setContentsMargins(0, 8, 0, 8)
+            pl.setSpacing(10)
+
+            k_lbl = QLabel(kicker)
+            k_lbl.setObjectName("Eyebrow")
+            pl.addWidget(k_lbl)
+
+            h_lbl = QLabel(headline)
+            h_lbl.setStyleSheet("font-size: 26px; font-weight: 800; color: #F8FAFC; letter-spacing: -0.3px;")
+            h_lbl.setWordWrap(True)
+            pl.addWidget(h_lbl)
+
+            s_lbl = QLabel(subtitle)
+            s_lbl.setObjectName("Body")
+            s_lbl.setWordWrap(True)
+            pl.addWidget(s_lbl)
+            pl.addSpacing(8)
+
+            grid = QGridLayout()
+            grid.setSpacing(12)
+            for idx, (icon_mode, title, desc) in enumerate(cards):
+                card = QFrame()
+                card.setObjectName("Card")
+                card.setStyleSheet(
+                    "QFrame#Card { background: #151B26; border: 1px solid #263144; border-radius: 14px; }"
+                )
+                cl = QHBoxLayout(card)
+                cl.setContentsMargins(16, 14, 16, 14)
+                cl.setSpacing(12)
+
+                ic_lbl = QLabel()
+                ic_lbl.setFixedSize(44, 44)
+                ic_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                ic_lbl.setStyleSheet(
+                    "background: rgba(72, 221, 240, 22); border: 1px solid rgba(72, 221, 240, 68); border-radius: 12px;"
+                )
+                ic_lbl.setPixmap(NotebookWindow.make_tool_icon(icon_mode, "#48DDF0").pixmap(24, 24))
+                cl.addWidget(ic_lbl)
+
+                tc = QVBoxLayout()
+                tc.setSpacing(2)
+                tl = QLabel(title)
+                tl.setStyleSheet("font-size: 14px; font-weight: 700; color: #F4F8FD;")
+                dl = QLabel(desc)
+                dl.setStyleSheet("font-size: 12px; color: #8FA0B8;")
+                dl.setWordWrap(True)
+                tc.addWidget(tl)
+                tc.addWidget(dl)
+                cl.addLayout(tc, 1)
+                grid.addWidget(card, idx // 2, idx % 2)
+            pl.addLayout(grid, 1)
             self.pages.addWidget(page)
+
         root.addWidget(self.pages, 1)
+
         bottom = QHBoxLayout()
-        self.step_label = QLabel("01 / 04")
+        self.step_label = QLabel("Step 1 of 4")
         self.step_label.setObjectName("Muted")
         bottom.addWidget(self.step_label)
         bottom.addStretch(1)
-        skip = QPushButton("Skip")
+        skip = QPushButton("Skip tour")
         skip.setObjectName("QuietButton")
         skip.clicked.connect(self.accept)
-        self.back_button = QPushButton("Back")
+        self.back_button = QPushButton("←  Back")
         self.back_button.setObjectName("QuietButton")
         self.back_button.clicked.connect(self.previous_page)
-        self.next_button = QPushButton("Continue  →")
+        self.next_button = QPushButton("Next  →")
         self.next_button.setObjectName("PrimaryButton")
+        self.next_button.setMinimumWidth(148)
         self.next_button.clicked.connect(self.next_page)
         bottom.addWidget(skip)
         bottom.addWidget(self.back_button)
         bottom.addWidget(self.next_button)
         root.addLayout(bottom)
+
         self.pages.currentChanged.connect(self.update_navigation)
         self.setStyleSheet(WORKSPACE_STYLE)
         self.update_navigation(0)
 
     def update_navigation(self, index: int) -> None:
-        self.step_label.setText(f"{index + 1:02d} / {self.pages.count():02d}")
+        self.step_label.setText(f"Step {index + 1} of {self.pages.count()}")
+        for i, dot in enumerate(self.progress_dots):
+            if i == index:
+                dot.setStyleSheet("background: #48DDF0; border-radius: 2px;")
+            elif i < index:
+                dot.setStyleSheet("background: #227988; border-radius: 2px;")
+            else:
+                dot.setStyleSheet("background: #263143; border-radius: 2px;")
         self.back_button.setEnabled(index > 0)
-        self.next_button.setText("Open my workspace  →" if index == self.pages.count() - 1 else "Continue  →")
+        self.next_button.setText("Start Writing  →" if index == self.pages.count() - 1 else "Next  →")
 
     def previous_page(self) -> None:
         self.pages.setCurrentIndex(max(0, self.pages.currentIndex() - 1))
