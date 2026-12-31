@@ -7921,7 +7921,6 @@ class NotebookWindow(QMainWindow):
             "    Add-Content -LiteralPath $log -Value \"$(Get-Date -Format o): ERROR: $($_.Exception.Message)\"\n"
             "    if (Test-Path -LiteralPath $app) { Start-Process -FilePath $app }\n"
             "} finally {\n"
-            "    Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue\n"
             "    Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue\n"
             "}\n"
         )
@@ -7956,6 +7955,7 @@ class NotebookWindow(QMainWindow):
 
         def hand_off_to_update_helper() -> None:
             if marker_path.is_file():
+                marker_path.unlink(missing_ok=True)
                 application = QApplication.instance()
                 if application is not None:
                     application.setProperty("robustnotes_update_in_progress", True)
