@@ -34,7 +34,7 @@ from typing import Any, Optional, Sequence, TypedDict, cast
 from urllib.parse import urlencode, urlparse
 
 
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 UPDATE_REPOSITORY = "specrthyahskod/RobustNotes"
 
 
@@ -5240,29 +5240,13 @@ class NotebookWindow(QMainWindow):
         self.stem_tools_btn.clicked.connect(self.show_stem_tools_menu)
         dock_layout.addWidget(self.stem_tools_btn)
 
-        sep2 = QWidget()
-        sep2.setObjectName("DockSeparator")
-        sep2.setFixedSize(1, 28)
-        dock_layout.addSpacing(5)
-        dock_layout.addWidget(sep2)
-        dock_layout.addSpacing(5)
-
+        # Color palette is now embedded cleanly inside the expanded pen sub-options pill
+        # (Goodnotes / MyScript Nebo style) instead of occupying a separate dock section.
         self.swatch_container = QWidget()
-        self.swatch_container.setStyleSheet("background: transparent;")
         self.swatch_layout = QHBoxLayout(self.swatch_container)
         self.swatch_layout.setContentsMargins(0, 0, 0, 0)
-        self.swatch_layout.setSpacing(5)
-        dock_layout.addWidget(self.swatch_container)
-
-        self.custom_color_btn = QPushButton()
-        self.custom_color_btn.setObjectName("HeaderIconBtn")
-        self.custom_color_btn.setFixedSize(26, 26)
-        self.custom_color_btn.setIcon(self.make_action_icon("PLUS"))
-        self.custom_color_btn.setIconSize(QSize(13, 13))
-        self.custom_color_btn.setAccessibleName("Custom ink colour")
-        self.custom_color_btn.setToolTip("Choose a custom ink colour")
-        self.custom_color_btn.clicked.connect(self.open_color_dialog)
-        dock_layout.addWidget(self.custom_color_btn)
+        self.swatch_layout.setSpacing(6)
+        self.swatch_container.hide()
 
         shadow = QGraphicsDropShadowEffect(dock)
         shadow.setBlurRadius(32)
@@ -5720,25 +5704,23 @@ class NotebookWindow(QMainWindow):
             self.sub_options_autohide_timer.start()
 
     def _handle_dock_tool_tap(self, mode: str) -> None:
-        """Single tap selects the tool; double-tapping a pen toggles the color palette."""
+        """Single tap selects & expands the tool; double-tap collapses all sub-options (Goodnotes/Nebo)."""
         if mode == "IMAGE":
             self.import_canvas_image()
             return
         now = time.monotonic()
-        is_pen_family = mode in ("PEN", "PENCIL", "HIGHLIGHTER", "LASER")
         is_double_tap = (
-            is_pen_family
-            and self._last_tool_tap_mode == mode
+            self._last_tool_tap_mode == mode
             and (now - self._last_tool_tap_time) < 0.45
         )
         self._last_tool_tap_mode = mode
         self._last_tool_tap_time = now
+        if is_double_tap:
+            self._hide_sub_options()
+            if hasattr(self, "sub_options_autohide_timer"):
+                self.sub_options_autohide_timer.stop()
+            return
         self.select_tool(mode)
-        if is_double_tap and hasattr(self, "swatch_container"):
-            self.swatch_container.setVisible(not self.swatch_container.isVisible())
-            if hasattr(self, "floating_dock"):
-                self.floating_dock.adjustSize()
-                self._reposition_zoom_hud()
 
     def update_zoom_hud(self, scale: float) -> None:
         percentage = round(scale * 100)
@@ -6741,30 +6723,68 @@ class NotebookWindow(QMainWindow):
         )
 
     def rebuild_swatches(self) -> None:
+        """Rebuild Goodnotes / MyScript Nebo–style stylus-friendly ink swatches."""
+        if not hasattr(self, "swatch_layout"):
+            return
         while self.swatch_layout.count():
             item = self.swatch_layout.takeAt(0)
             if item is None:
                 continue
             widget = item.widget()
             if widget:
+                widget.setParent(None)
                 widget.deleteLater()
         self.swatch_buttons.clear()
 
         theme = THEMES[self.current_theme_name]
         for color_value in theme["swatches"]:
             color = str(color_value)
-            button = QPushButton()
-            button.setFixedSize(23, 23)
+            is_active = QColor(color).name().lower() == self.canvas.pen_color.name().lower()
+            button = StylusTapButton()
+            button.setFixedSize(26 if is_active else 22, 26 if is_active else 22)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.setToolTip(color)
-            border = "#FFFFFF" if QColor(color) == self.canvas.pen_color else str(theme["border"])
-            button.setStyleSheet(
-                f"QPushButton {{ background: {color}; border: 2px solid {border}; border-radius: 11px; }} "
-                f"QPushButton:hover {{ border: 2px solid {theme['text']}; }}"
-            )
-            button.clicked.connect(lambda checked=False, selected=color: self.set_color(selected))
+            button.setToolTip(f"Ink {color}")
+            if is_active:
+                button.setStyleSheet(
+                    f"QPushButton {{ background: {color}; border: 3px solid #FFFFFF; "
+                    f"border-radius: 13px; padding: 0px; }}"
+                )
+            else:
+                button.setStyleSheet(
+                    f"QPushButton {{ background: {color}; border: 1.5px solid rgba(255,255,255,60); "
+                    f"border-radius: 11px; padding: 0px; }} "
+                    f"QPushButton:hover {{ border: 2px solid #FFFFFF; }}"
+                )
+            button.clicked.connect(lambda checked=False, selected=color: (self.set_color(selected), self._show_sub_options_temporarily()))
             self.swatch_layout.addWidget(button)
             self.swatch_buttons.append(button)
+
+        plus_btn = StylusTapButton("+")
+        plus_btn.setFixedSize(24, 24)
+        plus_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        plus_btn.setToolTip("Custom ink color")
+        plus_btn.setStyleSheet(
+            "QPushButton { background: rgba(255,255,255,22); color: #F8FAFC; "
+            "border: 1.5px solid rgba(255,255,255,95); border-radius: 12px; "
+            "font-size: 13px; font-weight: 800; padding: 0px; } "
+            "QPushButton:hover { border-color: #48DDF0; color: #48DDF0; }"
+        )
+        plus_btn.clicked.connect(self.open_color_dialog)
+        self.swatch_layout.addWidget(plus_btn)
+
+    def _append_inline_swatches(self) -> None:
+        """Embed the Nebo/Goodnotes color palette inside the expanded pen sub-options pill."""
+        sep = QWidget()
+        sep.setFixedSize(1, 22)
+        sep.setStyleSheet("background: rgba(255,255,255,40);")
+        self.sub_options_widget.sub_layout.addWidget(sep)
+        self.swatch_container = QWidget()
+        self.swatch_container.setStyleSheet("background: transparent;")
+        self.swatch_layout = QHBoxLayout(self.swatch_container)
+        self.swatch_layout.setContentsMargins(6, 0, 2, 0)
+        self.swatch_layout.setSpacing(8)
+        self.rebuild_swatches()
+        self.sub_options_widget.sub_layout.addWidget(self.swatch_container)
 
     def update_status(self) -> None:
         mode = self.current_mode_label()
@@ -6847,6 +6867,7 @@ class NotebookWindow(QMainWindow):
                 continue
             widget = item.widget()
             if widget is not None:
+                widget.setParent(None)
                 widget.deleteLater()
             else:
                 child = item.layout()
@@ -6867,10 +6888,10 @@ class NotebookWindow(QMainWindow):
 
         if mode_id == "PEN":
             for label, style in (("Fountain", "FOUNTAIN"), ("Ballpoint", "BALLPOINT"), ("Brush", "BRUSH")):
-                btn = QPushButton(label)
+                btn = StylusTapButton(label)
                 btn.setCheckable(True)
                 btn.setChecked(self.canvas.pen_style == style)
-                btn.clicked.connect(lambda _=False, st=style: self.set_pen_style(st))
+                btn.clicked.connect(lambda _=False, st=style: (self.set_pen_style(st), self._show_sub_options_temporarily()))
                 self.sub_options_widget.sub_layout.addWidget(btn)
 
             title = QLabel("SIZE")
@@ -6885,10 +6906,10 @@ class NotebookWindow(QMainWindow):
             slider.setValue(max(1, min(20, round(current))))
             slider.valueChanged.connect(self.on_size_changed)
             self.stroke_slider = slider
-            slider.setFixedWidth(92)
+            slider.setFixedWidth(84)
             self.sub_options_widget.sub_layout.addWidget(slider)
-
-            self.sub_options_widget.setFixedSize(415, 40)
+            self._append_inline_swatches()
+            self.sub_options_widget.setFixedSize(748, 48)
             self.sub_options_widget.show()
 
         elif mode_id == "PENCIL":
@@ -6904,9 +6925,10 @@ class NotebookWindow(QMainWindow):
             slider.setValue(max(1, min(20, round(current))))
             slider.valueChanged.connect(self.on_size_changed)
             self.stroke_slider = slider
-            slider.setFixedWidth(108)
+            slider.setFixedWidth(96)
             self.sub_options_widget.sub_layout.addWidget(slider)
-            self.sub_options_widget.setFixedSize(230, 40)
+            self._append_inline_swatches()
+            self.sub_options_widget.setFixedSize(560, 48)
             self.sub_options_widget.show()
 
         elif mode_id == "HIGHLIGHTER":
@@ -6922,24 +6944,25 @@ class NotebookWindow(QMainWindow):
             slider.setValue(max(1, min(20, round(current))))
             slider.valueChanged.connect(self.on_size_changed)
             self.stroke_slider = slider
-            slider.setFixedWidth(96)
+            slider.setFixedWidth(84)
             self.sub_options_widget.sub_layout.addWidget(slider)
-            straight_btn = QPushButton("Straight line")
+            straight_btn = StylusTapButton("Straight")
             straight_btn.setCheckable(True)
             straight_btn.setChecked(self.canvas.highlighter_straight)
-            straight_btn.clicked.connect(lambda checked=False: setattr(self.canvas, "highlighter_straight", checked))
+            straight_btn.clicked.connect(lambda checked=False: (setattr(self.canvas, "highlighter_straight", checked), self._show_sub_options_temporarily()))
             self.sub_options_widget.sub_layout.addWidget(straight_btn)
-            self.sub_options_widget.setFixedSize(330, 42)
+            self._append_inline_swatches()
+            self.sub_options_widget.setFixedSize(630, 48)
             self.sub_options_widget.show()
 
         elif mode_id == "LASER":
             title = QLabel("LASER")
             title.setObjectName("PanelHeading")
             self.sub_options_widget.sub_layout.addWidget(title)
-            fade_btn = QPushButton("Auto-fade")
+            fade_btn = StylusTapButton("Auto-fade")
             fade_btn.setCheckable(True)
             fade_btn.setChecked(self.canvas.laser_fade)
-            fade_btn.clicked.connect(lambda checked=False: setattr(self.canvas, "laser_fade", checked))
+            fade_btn.clicked.connect(lambda checked=False: (setattr(self.canvas, "laser_fade", checked), self._show_sub_options_temporarily()))
             self.sub_options_widget.sub_layout.addWidget(fade_btn)
             current = self.canvas.pen_width
             self.stroke_value_label = QLabel(f"{round(current)} px")
@@ -6950,9 +6973,10 @@ class NotebookWindow(QMainWindow):
             slider.setValue(max(1, min(20, round(current))))
             slider.valueChanged.connect(self.on_size_changed)
             self.stroke_slider = slider
-            slider.setFixedWidth(88)
+            slider.setFixedWidth(78)
             self.sub_options_widget.sub_layout.addWidget(slider)
-            self.sub_options_widget.setFixedSize(330, 42)
+            self._append_inline_swatches()
+            self.sub_options_widget.setFixedSize(640, 48)
             self.sub_options_widget.show()
 
         elif mode_id == "ERASER":
