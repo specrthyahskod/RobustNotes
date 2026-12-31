@@ -34,7 +34,7 @@ from typing import Any, Optional, Sequence, TypedDict, cast
 from urllib.parse import urlencode, urlparse
 
 
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.1.0"
 UPDATE_REPOSITORY = "specrthyahskod/RobustNotes"
 
 
@@ -1369,50 +1369,58 @@ class FunkwhaleMusicPlayerDialog(QDialog):
         self.username = str(settings.value("funkwhaleUsername", ""))
         # Keep the Subsonic API password in memory only; it is not written to QSettings.
         self.password = ""
-        self.setWindowTitle("RobustNotes · Study Music")
-        self.setMinimumSize(620, 600)
-        self.resize(700, 680)
+        self.setWindowTitle("RobustNotes · Study Music Pod")
+        self.setMinimumSize(840, 620)
+        self.resize(980, 720)
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 18)
-        root.setSpacing(12)
+        root.setContentsMargins(16, 14, 16, 12)
+        root.setSpacing(10)
 
+        # Clean minimal header
         header = QHBoxLayout()
         header.setSpacing(8)
         title_col = QVBoxLayout()
         title_col.setSpacing(1)
-        eyebrow = QLabel("FOCUS AUDIO  ·  BACKGROUND PLAYBACK")
+        eyebrow = QLabel("STUDY MUSIC POD  ·  IN-APP PLAYBACK")
         eyebrow.setObjectName("Eyebrow")
         title_col.addWidget(eyebrow)
-        title = QLabel("Study Music")
+        title = QLabel("Focus Audio")
         title.setObjectName("Brand")
         title_col.addWidget(title)
         header.addLayout(title_col, 1)
+        self.connection_status = QLabel("Ready")
+        self.connection_status.setObjectName("Muted")
+        header.addWidget(self.connection_status)
+        root.addLayout(header)
 
+        # Keep hidden compatibility attributes for legacy Funkwhale methods
         self.source_combo = QComboBox()
         self.source_combo.addItem("My music files", "local")
         self.source_combo.addItem("Funkwhale library", "funkwhale")
-        self.source_combo.currentIndexChanged.connect(self.change_source)
-        self.source_combo.setMinimumWidth(148)
-        header.addWidget(self.source_combo)
+        self.source_combo.hide()
         self.configure_button = QPushButton("Connect…")
-        self.configure_button.clicked.connect(self.configure_connection)
-        header.addWidget(self.configure_button)
-        root.addLayout(header)
+        self.configure_button.hide()
+        self.server_label = QLabel(self.server_url)
+        self.server_label.hide()
 
-        self.connection_status = QLabel("Sign in once inside the pod — songs play directly inside RobustNotes.")
-        self.connection_status.setObjectName("Muted")
-        self.connection_status.setWordWrap(True)
-        root.addWidget(self.connection_status)
+        # Sleek 3-part Tab Widget: Streaming | Binaural Beats | Local Files
+        self.music_tabs = QTabWidget()
+        self.music_tabs.setStyleSheet(
+            "QTabWidget::pane { border: 1px solid #242E3F; border-radius: 12px; background: #121822; top: -1px; }"
+            "QTabBar::tab { background: #161D29; color: #8FA0B8; border: 1px solid #242E3F; border-bottom: none; "
+            "padding: 9px 22px; margin-right: 4px; border-top-left-radius: 10px; border-top-right-radius: 10px; font-weight: 700; font-size: 12px; }"
+            "QTabBar::tab:selected { background: #121822; color: #48DDF0; border-color: #48DDF0; }"
+            "QTabBar::tab:hover:!selected { color: #EDF2F9; }"
+        )
 
-        # Sleek Brand Logo Switcher + Embedded In-App Web Player (plays INSIDE the app!)
-        streaming_card = QFrame()
-        streaming_card.setObjectName("Card")
-        streaming_layout = QVBoxLayout(streaming_card)
-        streaming_layout.setContentsMargins(12, 10, 12, 10)
-        streaming_layout.setSpacing(8)
+        # ---- TAB 1: STREAMING (Spotify / Apple Music / Deezer / YT Music) ----
+        stream_tab = QWidget()
+        stream_layout = QVBoxLayout(stream_tab)
+        stream_layout.setContentsMargins(12, 12, 12, 12)
+        stream_layout.setSpacing(8)
 
         svc_row = QHBoxLayout()
-        svc_row.setSpacing(6)
+        svc_row.setSpacing(8)
         self.service_buttons: dict[str, QPushButton] = {}
         for key, label, color, url in [
             ("spotify", "Spotify", "#1DB954", "https://open.spotify.com/"),
@@ -1424,40 +1432,41 @@ class FunkwhaleMusicPlayerDialog(QDialog):
             btn.setCheckable(True)
             btn.setIcon(make_service_logo_icon(key, 28))
             btn.setIconSize(QSize(20, 20))
-            btn.setFixedHeight(36)
+            btn.setFixedHeight(38)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setToolTip(f"Play {label} directly inside RobustNotes")
             btn.setStyleSheet(
                 f"QPushButton {{ background: rgba(255,255,255,0.05); color: #F8FAFC; "
-                f"border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; padding: 4px 10px; font-weight: 700; }}"
+                f"border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; padding: 4px 12px; font-weight: 700; }}"
                 f"QPushButton:hover {{ border-color: {color}; background: rgba(255,255,255,0.09); }}"
                 f"QPushButton:checked {{ border: 1.5px solid {color}; background: rgba(255,255,255,0.12); color: #FFFFFF; }}"
             )
             btn.clicked.connect(lambda _=False, k=key, u=url, n=label: self._open_streaming_service(n, u, k))
             svc_row.addWidget(btn, 1)
             self.service_buttons[key] = btn
-        streaming_layout.addLayout(svc_row)
+        stream_layout.addLayout(svc_row)
 
-        # Compact embedded browser toolbar + URL/playlist bar
         nav_row = QHBoxLayout()
         nav_row.setSpacing(6)
         back_wbtn = QPushButton("←")
-        back_wbtn.setFixedSize(32, 32)
+        back_wbtn.setFixedSize(34, 34)
+        fwd_wbtn = QPushButton("→")
+        fwd_wbtn.setFixedSize(34, 34)
         reload_wbtn = QPushButton("↻")
-        reload_wbtn.setFixedSize(32, 32)
+        reload_wbtn.setFixedSize(34, 34)
         nav_row.addWidget(back_wbtn)
+        nav_row.addWidget(fwd_wbtn)
         nav_row.addWidget(reload_wbtn)
         self.custom_playlist_url = QLineEdit(str(settings.value("customMusicPlaylistUrl", "")))
-        self.custom_playlist_url.setPlaceholderText("Paste a Spotify / Apple Music / Deezer / YT Music link…")
+        self.custom_playlist_url.setPlaceholderText("Paste a Spotify / Apple Music / Deezer / YT Music link and press Enter…")
         self.custom_playlist_url.returnPressed.connect(self._open_custom_playlist_url)
         nav_row.addWidget(self.custom_playlist_url, 1)
         open_link_btn = QPushButton("Load")
-        open_link_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        open_link_btn.setObjectName("PrimaryButton")
+        open_link_btn.setFixedHeight(34)
         open_link_btn.clicked.connect(self._open_custom_playlist_url)
         nav_row.addWidget(open_link_btn)
-        streaming_layout.addLayout(nav_row)
+        stream_layout.addLayout(nav_row)
 
-        # Embedded QWebEngineView with persistent login cookies
         self.web_profile: Any = None
         self.web_view: Any = None
         if HAS_WEB_ENGINE and QWebEngineView is not None and QWebEngineProfile is not None:
@@ -1472,63 +1481,149 @@ class FunkwhaleMusicPlayerDialog(QDialog):
             self.web_profile.setPersistentCookiesPolicy(
                 QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies
             )
-            self.web_view = QWebEngineView(streaming_card)
+            self.web_view = QWebEngineView(stream_tab)
             page = QWebEnginePage(self.web_profile, self.web_view)
             self.web_view.setPage(page)
-            self.web_view.setMinimumHeight(250)
+            self.web_view.setMinimumHeight(420)
             self.web_view.setStyleSheet("background: #0A0D12; border-radius: 10px;")
             back_wbtn.clicked.connect(self.web_view.back)
+            fwd_wbtn.clicked.connect(self.web_view.forward)
             reload_wbtn.clicked.connect(self.web_view.reload)
             last_url = str(settings.value("customMusicPlaylistUrl", "https://open.spotify.com/")) or "https://open.spotify.com/"
             self.web_view.setUrl(QUrl(last_url))
             self.service_buttons["spotify"].setChecked(True)
-            streaming_layout.addWidget(self.web_view, 1)
+            stream_layout.addWidget(self.web_view, 1)
         else:
             back_wbtn.setEnabled(False)
+            fwd_wbtn.setEnabled(False)
             reload_wbtn.setEnabled(False)
-            fallback = QLabel("Embedded web player unavailable in this Qt build — tap any service above to open in your browser.")
+            fallback = QLabel("Embedded web player unavailable in this build — click a service button above to open in your browser.")
             fallback.setObjectName("Muted")
             fallback.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            fallback.setMinimumHeight(80)
-            streaming_layout.addWidget(fallback)
+            stream_layout.addWidget(fallback, 1)
 
-        # Offline procedural focus soundscapes (zero internet, zero login)
-        ambient_row = QHBoxLayout()
-        ambient_icon = QLabel()
-        ambient_icon.setPixmap(make_service_logo_icon("focus", 20).pixmap(20, 20))
-        ambient_row.addWidget(ambient_icon)
-        ambient_lbl = QLabel("OFFLINE FOCUS:")
-        ambient_lbl.setObjectName("Muted")
-        ambient_row.addWidget(ambient_lbl)
+        self.music_tabs.addTab(stream_tab, "Streaming")
+
+        # ---- TAB 2: BINAURAL BEATS (TRUE STEREO, 100% OFFLINE) ----
+        binaural_tab = QWidget()
+        bin_layout = QVBoxLayout(binaural_tab)
+        bin_layout.setContentsMargins(18, 16, 18, 16)
+        bin_layout.setSpacing(12)
+
+        bin_hdr = QLabel("True Stereo Binaural Beats  ·  Use headphones for best effect")
+        bin_hdr.setStyleSheet("font-size: 14px; font-weight: 700; color: #EDF2F9;")
+        bin_layout.addWidget(bin_hdr)
+
+        preset_grid = QGridLayout()
+        preset_grid.setSpacing(10)
+        binaural_presets = [
+            ("Delta  ·  2 Hz", "Deep Rest & Recovery", 136, 2, "#818CF8"),
+            ("Theta  ·  6 Hz", "Creative Flow & Memory", 180, 6, "#A78BFA"),
+            ("Alpha  ·  10 Hz", "Calm Focus & Reading", 200, 10, "#48DDF0"),
+            ("SMR  ·  14 Hz", "Relaxed Alertness", 220, 14, "#5CE69A"),
+            ("Beta  ·  18 Hz", "Active Math & Problem Solving", 240, 18, "#FFE066"),
+            ("Gamma  ·  40 Hz", "Peak Concentration & Recall", 250, 40, "#FF6B81"),
+        ]
+        for idx, (ptitle, pdesc, carrier, beat, pcol) in enumerate(binaural_presets):
+            card = QFrame()
+            card.setStyleSheet(
+                f"QFrame {{ background: #18202D; border: 1px solid #2A3648; border-radius: 12px; }}"
+            )
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(14, 12, 14, 12)
+            cl.setSpacing(4)
+            t_lbl = QLabel(ptitle)
+            t_lbl.setStyleSheet(f"color: {pcol}; font-size: 15px; font-weight: 800; border: none;")
+            d_lbl = QLabel(pdesc)
+            d_lbl.setStyleSheet("color: #9AA8BC; font-size: 12px; border: none;")
+            r_lbl = QLabel(f"L: {carrier} Hz   ·   R: {carrier + beat} Hz")
+            r_lbl.setStyleSheet("color: #6B7C93; font-size: 11px; border: none;")
+            pbtn = QPushButton(f"▶  Play {beat} Hz")
+            pbtn.setCursor(Qt.CursorShape.PointingHandCursor)
+            pbtn.setStyleSheet(
+                f"QPushButton {{ background: rgba(255,255,255,0.06); color: #F8FAFC; border: 1px solid {pcol}; border-radius: 8px; padding: 6px 10px; font-weight: 700; }}"
+                f"QPushButton:hover {{ background: {pcol}; color: #090D14; }}"
+            )
+            pbtn.clicked.connect(lambda _=False, c=carrier, b=beat, lbl=ptitle: self._play_binaural_beat(c, b, lbl))
+            cl.addWidget(t_lbl)
+            cl.addWidget(d_lbl)
+            cl.addWidget(r_lbl)
+            cl.addWidget(pbtn)
+            preset_grid.addWidget(card, idx // 3, idx % 3)
+        bin_layout.addLayout(preset_grid)
+
+        # Custom frequency controls
+        custom_card = QFrame()
+        custom_card.setObjectName("Card")
+        cc = QHBoxLayout(custom_card)
+        cc.setContentsMargins(16, 12, 16, 12)
+        cc.setSpacing(12)
+        cc.addWidget(QLabel("Carrier (Hz)"))
+        self.carrier_slider = QSlider(Qt.Orientation.Horizontal)
+        self.carrier_slider.setRange(100, 500)
+        self.carrier_slider.setValue(200)
+        cc.addWidget(self.carrier_slider, 1)
+        self.carrier_lbl = QLabel("200 Hz")
+        self.carrier_lbl.setMinimumWidth(52)
+        cc.addWidget(self.carrier_lbl)
+        cc.addWidget(QLabel("Beat (Hz)"))
+        self.beat_slider = QSlider(Qt.Orientation.Horizontal)
+        self.beat_slider.setRange(1, 50)
+        self.beat_slider.setValue(10)
+        cc.addWidget(self.beat_slider, 1)
+        self.beat_lbl = QLabel("10 Hz")
+        self.beat_lbl.setMinimumWidth(46)
+        cc.addWidget(self.beat_lbl)
+        self.carrier_slider.valueChanged.connect(lambda v: self.carrier_lbl.setText(f"{v} Hz"))
+        self.beat_slider.valueChanged.connect(lambda v: self.beat_lbl.setText(f"{v} Hz"))
+        play_custom_btn = QPushButton("▶  Play Custom")
+        play_custom_btn.setObjectName("PrimaryButton")
+        play_custom_btn.clicked.connect(
+            lambda: self._play_binaural_beat(
+                self.carrier_slider.value(),
+                self.beat_slider.value(),
+                f"Custom Binaural · {self.beat_slider.value()} Hz",
+            )
+        )
+        cc.addWidget(play_custom_btn)
+        bin_layout.addWidget(custom_card)
+
+        # Offline Ambient Soundscapes
+        amb_row = QHBoxLayout()
+        amb_row.setSpacing(8)
+        amb_row.addWidget(QLabel("AMBIENT NOISE:"))
         for amb_label, amb_kind in [("Brown Noise", "brown"), ("Pink Noise", "pink"), ("Soft Rain", "rain")]:
-            abtn = QPushButton(amb_label)
-            abtn.setObjectName("TileActionBtn")
+            abtn = QPushButton(f"▶  {amb_label}")
             abtn.setCursor(Qt.CursorShape.PointingHandCursor)
             abtn.clicked.connect(lambda _=False, k=amb_kind, l=amb_label: self._play_offline_soundscape(k, l))
-            ambient_row.addWidget(abtn)
-        ambient_row.addStretch(1)
-        streaming_layout.addLayout(ambient_row)
-        root.addWidget(streaming_card, 1)
+            amb_row.addWidget(abtn)
+        amb_row.addStretch(1)
+        bin_stop = QPushButton("■  Stop Audio")
+        bin_stop.clicked.connect(lambda: self.stop_playback())
+        amb_row.addWidget(bin_stop)
+        bin_layout.addLayout(amb_row)
+        bin_layout.addStretch(1)
 
-        self.server_label = QLabel(self.server_url)
-        self.server_label.setObjectName("Muted")
-        self.server_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        root.addWidget(self.server_label)
+        self.music_tabs.addTab(binaural_tab, "Binaural Beats")
+
+        # ---- TAB 3: LOCAL FILES & PLAYLISTS ----
+        local_tab = QWidget()
+        local_layout = QVBoxLayout(local_tab)
+        local_layout.setContentsMargins(14, 14, 14, 14)
+        local_layout.setSpacing(10)
 
         search_row = QHBoxLayout()
         self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText("Search your connected library…")
-        self.search_input.returnPressed.connect(self.search_library)
+        self.search_input.setPlaceholderText("Add local MP3 / M4A / FLAC / WAV files to your queue…")
+        self.search_input.setReadOnly(True)
         self.search_button = QPushButton("Search")
-        self.search_button.setObjectName("PrimaryButton")
-        self.search_button.clicked.connect(self.search_library)
-        self.add_local_button = QPushButton("Add files…")
-        self.add_local_button.setToolTip("Add audio files from this device to the queue")
+        self.search_button.hide()
+        self.add_local_button = QPushButton("+  Add Files…")
+        self.add_local_button.setObjectName("PrimaryButton")
         self.add_local_button.clicked.connect(self.add_local_files)
         search_row.addWidget(self.search_input, 1)
-        search_row.addWidget(self.search_button)
         search_row.addWidget(self.add_local_button)
-        root.addLayout(search_row)
+        local_layout.addLayout(search_row)
 
         playlist_row = QHBoxLayout()
         playlist_label = QLabel("QUEUE")
@@ -1536,11 +1631,9 @@ class FunkwhaleMusicPlayerDialog(QDialog):
         playlist_row.addWidget(playlist_label)
         playlist_row.addStretch(1)
         self.remove_track_button = QPushButton("Remove")
-        self.remove_track_button.setToolTip("Remove the selected track from the queue")
         self.remove_track_button.clicked.connect(self.remove_selected_track)
         playlist_row.addWidget(self.remove_track_button)
         self.clear_queue_button = QPushButton("Clear")
-        self.clear_queue_button.setToolTip("Clear all tracks from the queue")
         self.clear_queue_button.clicked.connect(self.clear_queue)
         playlist_row.addWidget(self.clear_queue_button)
         self.save_playlist_button = QPushButton("Save playlist")
@@ -1549,30 +1642,29 @@ class FunkwhaleMusicPlayerDialog(QDialog):
         self.load_playlist_button = QPushButton("My playlists")
         self.load_playlist_button.clicked.connect(self.load_playlist)
         playlist_row.addWidget(self.load_playlist_button)
-        root.addLayout(playlist_row)
+        local_layout.addLayout(playlist_row)
 
         self.song_list = QListWidget()
         self.song_list.setObjectName("MusicQueue")
         self.song_list.itemActivated.connect(self.play_selected)
-        self.song_list.setToolTip("Double-click or press Enter to play a track")
-        root.addWidget(self.song_list, 1)
+        local_layout.addWidget(self.song_list, 1)
 
+        # Full Transport Bar (always visible inside Local Files)
         player_card = QFrame()
         player_card.setObjectName("Card")
         player_layout = QVBoxLayout(player_card)
-        player_layout.setContentsMargins(16, 14, 16, 12)
-        player_layout.setSpacing(9)
+        player_layout.setContentsMargins(16, 12, 16, 10)
+        player_layout.setSpacing(8)
         current_row = QHBoxLayout()
         self.cover_art = QLabel("♪")
-        self.cover_art.setFixedSize(54, 54)
+        self.cover_art.setFixedSize(46, 46)
         self.cover_art.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.cover_art.setStyleSheet("background:#203b45; color:#5fe0eb; border-radius:12px; font-size:25px; font-weight:700;")
+        self.cover_art.setStyleSheet("background:#193540; color:#48DDF0; border-radius:10px; font-size:22px; font-weight:700;")
         current_row.addWidget(self.cover_art)
         current_labels = QVBoxLayout()
-        self.now_playing = QLabel("Choose something to listen to")
-        self.now_playing.setStyleSheet("font-size:15px; font-weight:700;")
-        self.now_playing.setWordWrap(True)
-        self.now_artist = QLabel("Your music stays yours")
+        self.now_playing = QLabel("Ready to play")
+        self.now_playing.setStyleSheet("font-size:14px; font-weight:700;")
+        self.now_artist = QLabel("Local files & Binaural Beats")
         self.now_artist.setObjectName("Muted")
         current_labels.addWidget(self.now_playing)
         current_labels.addWidget(self.now_artist)
@@ -1596,27 +1688,22 @@ class FunkwhaleMusicPlayerDialog(QDialog):
         transport = QHBoxLayout()
         self.shuffle_button = QPushButton("⤨")
         self.shuffle_button.setCheckable(True)
-        self.shuffle_button.setToolTip("Shuffle the queue")
         self.shuffle_button.setStyleSheet("QPushButton:checked { background:#203d49; border-color:#48DDF0; color:#5fe0eb; }")
         self.shuffle_button.toggled.connect(lambda checked: setattr(self, "_shuffle", checked))
         transport.addWidget(self.shuffle_button)
         self.previous_button = QPushButton("|◀")
-        self.previous_button.setToolTip("Previous track")
         self.previous_button.clicked.connect(self.play_previous)
         transport.addWidget(self.previous_button)
         self.play_pause_button = QPushButton("▶")
         self.play_pause_button.setObjectName("PrimaryButton")
-        self.play_pause_button.setFixedSize(48, 42)
-        self.play_pause_button.setToolTip("Play or pause")
+        self.play_pause_button.setFixedSize(46, 38)
         self.play_pause_button.clicked.connect(self.toggle_playback)
         transport.addWidget(self.play_pause_button)
         self.next_button = QPushButton("▶|")
-        self.next_button.setToolTip("Next track")
         self.next_button.clicked.connect(self.play_next)
         transport.addWidget(self.next_button)
         self.repeat_button = QPushButton("↻")
         self.repeat_button.setCheckable(True)
-        self.repeat_button.setToolTip("Repeat the current track")
         self.repeat_button.setStyleSheet("QPushButton:checked { background:#203d49; border-color:#48DDF0; color:#5fe0eb; }")
         self.repeat_button.toggled.connect(lambda checked: setattr(self, "_repeat", checked))
         transport.addWidget(self.repeat_button)
@@ -1624,7 +1711,6 @@ class FunkwhaleMusicPlayerDialog(QDialog):
         self.mute_button = QPushButton("♪")
         self.mute_button.setCheckable(True)
         self.mute_button.setFixedWidth(34)
-        self.mute_button.setToolTip("Mute / unmute audio")
         self.mute_button.toggled.connect(self.toggle_mute)
         transport.addWidget(self.mute_button)
         self.volume_slider = QSlider(Qt.Orientation.Horizontal)
@@ -1647,16 +1733,19 @@ class FunkwhaleMusicPlayerDialog(QDialog):
         self.volume_percent_label.setMinimumWidth(34)
         transport.addWidget(self.volume_percent_label)
         self.stop_button = QPushButton("Stop")
-        self.stop_button.setToolTip("Stop playback")
         self.stop_button.clicked.connect(self.stop_playback)
         transport.addWidget(self.stop_button)
         player_layout.addLayout(transport)
-        root.addWidget(player_card)
+        local_layout.addWidget(player_card)
 
+        self.music_tabs.addTab(local_tab, "Local Files")
+        root.addWidget(self.music_tabs, 1)
+
+        # Shared compact Focus Timer docked across all 3 tabs
         focus_card = QFrame()
         focus_card.setObjectName("Card")
         focus_row = QHBoxLayout(focus_card)
-        focus_row.setContentsMargins(14, 10, 14, 10)
+        focus_row.setContentsMargins(14, 8, 14, 8)
         focus_row.setSpacing(8)
         focus_label = QLabel("FOCUS TIMER")
         focus_label.setObjectName("Eyebrow")
@@ -1674,7 +1763,6 @@ class FunkwhaleMusicPlayerDialog(QDialog):
             focus_row.addWidget(pill)
         self.focus_button = QPushButton("Start")
         self.focus_button.setObjectName("PrimaryButton")
-        self.focus_button.setToolTip("Start a study timer; playback pauses when it ends")
         self.focus_button.clicked.connect(self.toggle_focus_session)
         focus_row.addWidget(self.focus_button)
         self.focus_status = QLabel("Idle")
@@ -1732,6 +1820,41 @@ class FunkwhaleMusicPlayerDialog(QDialog):
         else:
             QDesktopServices.openUrl(QUrl(raw))
             self.connection_status.setText(f"Opened playlist in browser ({parsed.hostname}).")
+
+    def _play_binaural_beat(self, carrier_hz: float, beat_hz: float, label: str) -> None:
+        """Generate and loop a true stereo binaural beat (L=carrier, R=carrier+beat)."""
+        if self.player is None:
+            self.connection_status.setText("Audio playback is unavailable.")
+            return
+        try:
+            import numpy as np
+            sr = 22050
+            seconds = 6.0
+            t = np.linspace(0.0, seconds, int(sr * seconds), endpoint=False)
+            left = np.sin(2.0 * np.pi * carrier_hz * t)
+            right = np.sin(2.0 * np.pi * (carrier_hz + beat_hz) * t)
+            # Soft fade edges so looping is click-free
+            fade = int(sr * 0.05)
+            env = np.ones_like(t)
+            env[:fade] = np.linspace(0.0, 1.0, fade)
+            env[-fade:] = np.linspace(1.0, 0.0, fade)
+            stereo = np.column_stack((left * env, right * env))
+            pcm = (stereo * 0.36 * 32767.0).astype(np.int16)
+            temp_wav = Path(tempfile.gettempdir()) / f"robustnotes-binaural-{int(carrier_hz)}-{int(beat_hz)}.wav"
+            with wave.open(str(temp_wav), "wb") as wf:
+                wf.setnchannels(2)
+                wf.setsampwidth(2)
+                wf.setframerate(sr)
+                wf.writeframes(pcm.tobytes())
+            self._repeat = True
+            self.repeat_button.setChecked(True)
+            self.player.setSource(QUrl.fromLocalFile(str(temp_wav)))
+            self.player.play()
+            self.now_playing.setText(label)
+            self.now_artist.setText(f"Stereo Binaural · L {int(carrier_hz)} Hz / R {int(carrier_hz + beat_hz)} Hz")
+            self.connection_status.setText(f"Playing {label} (headphones recommended)")
+        except Exception as exc:
+            self.connection_status.setText(f"Could not generate binaural beat: {exc}")
 
     def _play_offline_soundscape(self, kind: str, label: str) -> None:
         if self.player is None:

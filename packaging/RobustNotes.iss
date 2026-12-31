@@ -1,5 +1,5 @@
 #define AppName "RobustNotes"
-#define AppVersion "1.0.3"
+#define AppVersion "1.1.0"
 #define AppPublisher "RobustNotes"
 #define AppExeName "RobustNotes.exe"
 
